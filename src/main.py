@@ -41,7 +41,7 @@ def main() -> None:
         "PR #%d (%s): triage kept %d/%d touched file(s)",
         pr.number,
         pr.head.sha,
-        len(triage_result.touched_files),
+        len(triage_result.files),
         len(trigger_result.touched_files),
     )
 
@@ -49,7 +49,7 @@ def main() -> None:
     project_client = AIProjectClient(endpoint=foundry_endpoint, credential=credential, allow_preview=True)
     openai_client = project_client.get_openai_client(agent_name=foundry_agent_name)
 
-    run_review(pr, openai_client, triage_result.touched_files, triage_result.diff_text)
+    run_review(pr, openai_client, triage_result.files)
 
 
 if __name__ == "__main__":

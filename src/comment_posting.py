@@ -4,7 +4,7 @@ from collections import Counter
 
 from github import GithubException
 
-from src.diff_review import Finding
+from src.diff_review import FileFailure, Finding
 from src.github_types import IssueCommentLike, PullRequestLike, ReviewCommentLike
 
 logger = logging.getLogger(__name__)
@@ -19,8 +19,10 @@ def _is_own_comment(comment: IssueCommentLike | ReviewCommentLike) -> bool:
     return comment.user.login == BOT_LOGIN
 
 
-def post_success(pr: PullRequestLike, findings: list[Finding]) -> None:
-    _upsert_summary_comment(pr, _build_success_summary(findings))
+def post_success(
+    pr: PullRequestLike, findings: list[Finding], failed_files: list[FileFailure] | None = None
+) -> None:
+    _upsert_summary_comment(pr, _build_success_summary(findings, failed_files or []))
     _reconcile_inline_comments(pr, findings)
     logger.info("comment-posting complete")
 
@@ -31,17 +33,24 @@ def post_failure(pr: PullRequestLike, error_message: str) -> None:
     logger.info("comment-posting complete (failure reported)")
 
 
-def _build_success_summary(findings: list[Finding]) -> str:
+def _build_success_summary(findings: list[Finding], failed_files: list[FileFailure]) -> str:
+    lines = ["### mr-reviewer", ""]
+
     if not findings:
-        return f"### mr-reviewer\n\nNo issues found.\n\n{SUMMARY_MARKER}"
+        lines.append("No issues found.")
+    else:
+        by_category = Counter(finding.category for finding in findings)
+        by_severity = Counter(finding.severity for finding in findings)
 
-    by_category = Counter(finding.category for finding in findings)
-    by_severity = Counter(finding.severity for finding in findings)
+        lines += [f"Found {len(findings)} issue(s).", "", "By category:"]
+        lines += [f"- {category}: {count}" for category, count in sorted(by_category.items())]
+        lines += ["", "By severity:"]
+        lines += [f"- {severity}: {count}" for severity, count in sorted(by_severity.items())]
 
-    lines = ["### mr-reviewer", "", f"Found {len(findings)} issue(s).", "", "By category:"]
-    lines += [f"- {category}: {count}" for category, count in sorted(by_category.items())]
-    lines += ["", "By severity:"]
-    lines += [f"- {severity}: {count}" for severity, count in sorted(by_severity.items())]
+    if failed_files:
+        lines += ["", f"Could not review {len(failed_files)} file(s):"]
+        lines += [f"- {failure.filename}: {failure.error}" for failure in failed_files]
+
     lines += ["", SUMMARY_MARKER]
     return "\n".join(lines)
 

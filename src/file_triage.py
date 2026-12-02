@@ -23,8 +23,11 @@ _GENERATED_PATH_RE = re.compile(r"(^|/)(dist|build|node_modules|vendor|\.venv|__
 
 @dataclass
 class TriageResult:
-    touched_files: list[str]
-    diff_text: str
+    files: list[FilePatch]
+
+    @property
+    def touched_files(self) -> list[str]:
+        return [file.filename for file in self.files]
 
 
 def _skip_reason(file: FilePatch) -> str | None:
@@ -47,9 +50,5 @@ def triage_files(files: list[FilePatch]) -> TriageResult:
         else:
             logger.info("triage: skipping %s (%s)", file.filename, reason)
 
-    diff_text = "\n".join(
-        f"--- a/{file.filename}\n+++ b/{file.filename}\n{file.patch}" for file in kept if file.patch
-    )
-
     logger.info("triage complete: %d kept, %d skipped", len(kept), len(files) - len(kept))
-    return TriageResult(touched_files=[file.filename for file in kept], diff_text=diff_text)
+    return TriageResult(files=kept)

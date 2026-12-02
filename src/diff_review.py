@@ -1,12 +1,16 @@
 import json
 import logging
+from concurrent.futures import Executor, ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Protocol
+
+from src.trigger import FilePatch
 
 logger = logging.getLogger(__name__)
 
 VALID_CATEGORIES = {"bug", "security", "missing_test", "style"}
 VALID_SEVERITIES = {"high", "medium", "low"}
+MAX_WORKERS = 8
 
 
 class _Response(Protocol):
@@ -34,12 +38,55 @@ class Finding:
     message: str
 
 
-def review_diff(openai_client: OpenAIClientLike, touched_files: list[str], diff_text: str) -> list[Finding]:
+@dataclass
+class FileFailure:
+    filename: str
+    error: str
+
+
+@dataclass
+class FanOutResult:
+    findings: list[Finding]
+    failed_files: list[FileFailure]
+
+
+def review_files(
+    openai_client: OpenAIClientLike, files: list[FilePatch], executor: Executor | None = None
+) -> FanOutResult:
+    logger.info("reviewing %d file(s) in parallel", len(files))
+
+    owns_executor = executor is None
+    pool = executor or ThreadPoolExecutor(max_workers=min(len(files), MAX_WORKERS) or 1)
+
+    try:
+        futures = [pool.submit(_review_one_file, openai_client, file) for file in files]
+
+        findings: list[Finding] = []
+        failed_files: list[FileFailure] = []
+        for file, future in zip(files, futures, strict=True):
+            try:
+                findings.extend(future.result())
+            except DiffReviewError as exc:
+                logger.error("review failed for %s: %s", file.filename, exc)
+                failed_files.append(FileFailure(filename=file.filename, error=str(exc)))
+    finally:
+        if owns_executor:
+            pool.shutdown()
+
     logger.info(
-        "reviewing diff: %d touched file(s), %d chars of diff text",
-        len(touched_files),
-        len(diff_text),
+        "fan-out complete: %d finding(s), %d file(s) failed out of %d",
+        len(findings),
+        len(failed_files),
+        len(files),
     )
+    return FanOutResult(findings=findings, failed_files=failed_files)
+
+
+def _review_one_file(openai_client: OpenAIClientLike, file: FilePatch) -> list[Finding]:
+    touched_files = [file.filename]
+    diff_text = f"--- a/{file.filename}\n+++ b/{file.filename}\n{file.patch}" if file.patch else ""
+
+    logger.info("reviewing %s: %d chars of diff text", file.filename, len(diff_text))
 
     user_input = f"Touched files: {json.dumps(touched_files)}\n\nDiff:\n{diff_text}"
     response = _call_agent(openai_client, user_input)
@@ -47,17 +94,17 @@ def review_diff(openai_client: OpenAIClientLike, touched_files: list[str], diff_
     try:
         findings = _parse_findings(response.output_text, touched_files)
     except DiffReviewError as exc:
-        logger.warning("agent response failed to parse, attempting repair: %s", exc)
+        logger.warning("%s: response failed to parse, attempting repair: %s", file.filename, exc)
         repair_input = _build_repair_input(user_input, response.output_text, exc)
         repair_response = _call_agent(openai_client, repair_input)
         try:
             findings = _parse_findings(repair_response.output_text, touched_files)
         except DiffReviewError:
-            logger.error("repair attempt also failed to parse, giving up")
+            logger.error("%s: repair attempt also failed to parse, giving up", file.filename)
             raise
-        logger.info("repair attempt succeeded")
+        logger.info("%s: repair attempt succeeded", file.filename)
 
-    logger.info("review complete: %d finding(s)", len(findings))
+    logger.info("%s: review complete, %d finding(s)", file.filename, len(findings))
     return findings
 
 
