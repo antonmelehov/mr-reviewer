@@ -42,17 +42,40 @@ def review_diff(openai_client: OpenAIClientLike, touched_files: list[str], diff_
     )
 
     user_input = f"Touched files: {json.dumps(touched_files)}\n\nDiff:\n{diff_text}"
+    response = _call_agent(openai_client, user_input)
 
     try:
-        response = openai_client.responses.create(input=user_input)
+        findings = _parse_findings(response.output_text, touched_files)
+    except DiffReviewError as exc:
+        logger.warning("agent response failed to parse, attempting repair: %s", exc)
+        repair_input = _build_repair_input(user_input, response.output_text, exc)
+        repair_response = _call_agent(openai_client, repair_input)
+        try:
+            findings = _parse_findings(repair_response.output_text, touched_files)
+        except DiffReviewError:
+            logger.error("repair attempt also failed to parse, giving up")
+            raise
+        logger.info("repair attempt succeeded")
+
+    logger.info("review complete: %d finding(s)", len(findings))
+    return findings
+
+
+def _call_agent(openai_client: OpenAIClientLike, user_input: str) -> _Response:
+    try:
+        return openai_client.responses.create(input=user_input)
     except Exception as exc:
         logger.error("Foundry agent call failed: %s", exc)
         raise DiffReviewError(f"Foundry agent call failed: {exc}") from exc
 
-    findings = _parse_findings(response.output_text, touched_files)
 
-    logger.info("review complete: %d finding(s)", len(findings))
-    return findings
+def _build_repair_input(original_input: str, bad_output: str, parse_error: DiffReviewError) -> str:
+    return (
+        f"{original_input}\n\n"
+        f"Your previous response could not be parsed:\n{bad_output}\n\n"
+        f"Parse error: {parse_error}\n\n"
+        "Please return corrected JSON matching the required schema."
+    )
 
 
 def _parse_findings(output_text: str, touched_files: list[str]) -> list[Finding]:

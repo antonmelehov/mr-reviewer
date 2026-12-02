@@ -11,21 +11,28 @@ class FakeResponse:
 
 
 class FakeResponses:
-    def __init__(self, output_text=None, error=None):
+    def __init__(self, output_text=None, error=None, outputs=None):
+        self._outputs = list(outputs) if outputs is not None else None
         self._output_text = output_text
         self._error = error
-        self.last_input = None
+        self.inputs = []
+
+    @property
+    def last_input(self):
+        return self.inputs[-1] if self.inputs else None
 
     def create(self, input):
-        self.last_input = input
+        self.inputs.append(input)
         if self._error is not None:
             raise self._error
+        if self._outputs is not None:
+            return FakeResponse(self._outputs.pop(0))
         return FakeResponse(self._output_text)
 
 
 class FakeOpenAIClient:
-    def __init__(self, output_text=None, error=None):
-        self.responses = FakeResponses(output_text=output_text, error=error)
+    def __init__(self, output_text=None, error=None, outputs=None):
+        self.responses = FakeResponses(output_text=output_text, error=error, outputs=outputs)
 
 
 def test_review_diff_returns_findings_across_categories():
@@ -130,3 +137,27 @@ def test_review_diff_raises_when_agent_call_fails():
 
     with pytest.raises(DiffReviewError):
         review_diff(client, ["a.py"], "diff")
+
+
+def test_review_diff_repairs_malformed_first_response():
+    good_payload = json.dumps(
+        {"findings": [{"category": "bug", "file": "a.py", "line": 2, "severity": "high", "message": "boom"}]}
+    )
+    client = FakeOpenAIClient(outputs=["not json", good_payload])
+
+    findings = review_diff(client, ["a.py"], "diff")
+
+    assert findings == [Finding(category="bug", file="a.py", line=2, severity="high", message="boom")]
+    assert len(client.responses.inputs) == 2
+    repair_input = client.responses.inputs[1]
+    assert "not json" in repair_input
+    assert "diff" in repair_input
+
+
+def test_review_diff_raises_when_repair_response_also_malformed():
+    client = FakeOpenAIClient(outputs=["not json", "still not json"])
+
+    with pytest.raises(DiffReviewError):
+        review_diff(client, ["a.py"], "diff")
+
+    assert len(client.responses.inputs) == 2
