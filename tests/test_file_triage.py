@@ -11,8 +11,7 @@ def test_triage_skips_known_lockfile():
     result = triage_files(files)
 
     assert result.touched_files == ["src/app.py"]
-    assert "package-lock.json" not in result.diff_text
-    assert "--- a/src/app.py" in result.diff_text
+    assert result.files == [FilePatch(filename="src/app.py", patch="@@ -1 +1 @@\n-old\n+new")]
 
 
 def test_triage_skips_binary_file_with_no_patch():
@@ -21,7 +20,7 @@ def test_triage_skips_binary_file_with_no_patch():
     result = triage_files(files)
 
     assert result.touched_files == []
-    assert result.diff_text == ""
+    assert result.files == []
 
 
 def test_triage_skips_generated_path():
@@ -41,7 +40,7 @@ def test_triage_keeps_ordinary_code_file_unchanged():
     result = triage_files(files)
 
     assert result.touched_files == ["src/app.py"]
-    assert result.diff_text == "--- a/src/app.py\n+++ b/src/app.py\n@@ -1 +1 @@\n-old\n+new"
+    assert result.files == files
 
 
 def test_triage_all_files_skipped_leaves_empty_result():
@@ -53,4 +52,4 @@ def test_triage_all_files_skipped_leaves_empty_result():
     result = triage_files(files)
 
     assert result.touched_files == []
-    assert result.diff_text == ""
+    assert result.files == []

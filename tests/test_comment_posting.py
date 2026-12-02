@@ -1,7 +1,7 @@
 from github import GithubException
 
 from src.comment_posting import post_failure, post_success
-from src.diff_review import Finding
+from src.diff_review import FileFailure, Finding
 
 
 class FakeUser:
@@ -179,6 +179,19 @@ def test_one_failing_inline_comment_does_not_block_the_rest():
 
     assert [c.path for c in pr.created_review_comments] == ["b.py"]
     assert stale_inline.deleted is True
+
+
+def test_partial_result_names_the_unreviewed_files_in_the_summary():
+    pr = FakePullRequest()
+    findings = [Finding(category="bug", file="a.py", line=2, severity="high", message="zero div")]
+    failed_files = [FileFailure(filename="b.py", error="Foundry agent call failed: timeout")]
+
+    post_success(pr, findings, failed_files=failed_files)
+
+    summary = pr.created_issue_comments[0].body
+    assert "Found 1 issue(s)" in summary
+    assert "b.py" in summary
+    assert "Could not review 1 file(s)" in summary
 
 
 def test_foreign_inline_comment_containing_the_marker_is_never_deleted():

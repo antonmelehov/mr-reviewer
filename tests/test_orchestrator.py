@@ -3,6 +3,7 @@ import json
 import src.orchestrator as orchestrator_module
 from src.diff_review import Finding
 from src.orchestrator import run_review
+from src.trigger import FilePatch
 
 
 class FakeResponse:
@@ -11,26 +12,36 @@ class FakeResponse:
 
 
 class FakeResponses:
-    def __init__(self, output_text=None, error=None):
-        self._output_text = output_text
-        self._error = error
+    """Dispatches responses keyed by which file's content appears in the input."""
+
+    def __init__(self, scripts):
+        self._scripts = {name: list(script) for name, script in scripts.items()}
 
     def create(self, input):
-        if self._error is not None:
-            raise self._error
-        return FakeResponse(self._output_text)
+        for filename, script in self._scripts.items():
+            if f'"{filename}"' in input:
+                entry = script.pop(0)
+                if isinstance(entry, Exception):
+                    raise entry
+                return FakeResponse(json.dumps(entry))
+        raise AssertionError(f"no script matched input: {input!r}")
 
 
 class FakeOpenAIClient:
-    def __init__(self, output_text=None, error=None):
-        self.responses = FakeResponses(output_text=output_text, error=error)
+    def __init__(self, scripts):
+        self.responses = FakeResponses(scripts)
+
+
+def _file(filename):
+    return FilePatch(filename=filename, patch="@@ -1 +1 @@\n-old\n+new")
 
 
 def _patch_post_functions(monkeypatch):
-    posted = {"findings": None, "error_message": None}
+    posted = {"findings": None, "failed_files": None, "error_message": None}
 
-    def fake_post_success(pr, findings):
+    def fake_post_success(pr, findings, failed_files=None):
         posted["findings"] = findings
+        posted["failed_files"] = failed_files
 
     def fake_post_failure(pr, error_message):
         posted["error_message"] = error_message
@@ -42,20 +53,49 @@ def _patch_post_functions(monkeypatch):
 
 def test_run_review_posts_findings_on_success(monkeypatch):
     posted = _patch_post_functions(monkeypatch)
-    payload = {"findings": [{"category": "bug", "file": "a.py", "line": 1, "severity": "high", "message": "x"}]}
-    client = FakeOpenAIClient(output_text=json.dumps(payload))
+    client = FakeOpenAIClient(
+        {"a.py": [{"findings": [{"category": "bug", "file": "a.py", "line": 1, "severity": "high", "message": "x"}]}]}
+    )
 
-    run_review(pr=object(), openai_client=client, touched_files=["a.py"], diff_text="diff")
+    run_review(pr=object(), openai_client=client, files=[_file("a.py")])
 
     assert posted["error_message"] is None
     assert posted["findings"] == [Finding(category="bug", file="a.py", line=1, severity="high", message="x")]
+    assert posted["failed_files"] == []
 
 
-def test_run_review_posts_error_message_on_diff_review_failure(monkeypatch):
+def test_run_review_posts_partial_result_when_some_files_fail(monkeypatch):
     posted = _patch_post_functions(monkeypatch)
-    client = FakeOpenAIClient(output_text="not valid json")
+    client = FakeOpenAIClient(
+        {
+            "a.py": [{"findings": [{"category": "bug", "file": "a.py", "line": 1, "severity": "high", "message": "x"}]}],
+            "b.py": [TimeoutError("boom")],
+        }
+    )
 
-    run_review(pr=object(), openai_client=client, touched_files=["a.py"], diff_text="diff")
+    run_review(pr=object(), openai_client=client, files=[_file("a.py"), _file("b.py")])
+
+    assert posted["error_message"] is None
+    assert posted["findings"] == [Finding(category="bug", file="a.py", line=1, severity="high", message="x")]
+    assert [f.filename for f in posted["failed_files"]] == ["b.py"]
+
+
+def test_run_review_posts_error_message_when_all_files_fail(monkeypatch):
+    posted = _patch_post_functions(monkeypatch)
+    client = FakeOpenAIClient({"a.py": [TimeoutError("boom")]})
+
+    run_review(pr=object(), openai_client=client, files=[_file("a.py")])
 
     assert posted["findings"] is None
     assert posted["error_message"] is not None
+
+
+def test_run_review_with_no_files_posts_an_empty_success(monkeypatch):
+    posted = _patch_post_functions(monkeypatch)
+    client = FakeOpenAIClient({})
+
+    run_review(pr=object(), openai_client=client, files=[])
+
+    assert posted["error_message"] is None
+    assert posted["findings"] == []
+    assert posted["failed_files"] == []
