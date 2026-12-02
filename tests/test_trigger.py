@@ -38,3 +38,18 @@ def test_fetch_pr_diff_skips_diff_text_for_files_without_a_patch():
 
     assert result.touched_files == ["assets/logo.png"]
     assert result.diff_text == ""
+
+
+def test_fetch_pr_diff_returns_per_file_patches():
+    files = [
+        FakeFile("src/example.py", "@@ -1 +1 @@\n-old\n+new"),
+        FakeFile("assets/logo.png", None),
+    ]
+    pr = FakePullRequest(files)
+
+    result = fetch_pr_diff(pr)
+
+    assert [(f.filename, f.patch) for f in result.files] == [
+        ("src/example.py", "@@ -1 +1 @@\n-old\n+new"),
+        ("assets/logo.png", None),
+    ]

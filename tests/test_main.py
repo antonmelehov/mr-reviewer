@@ -1,6 +1,7 @@
 import json
 
 import src.main as main_module
+from src.file_triage import TriageResult
 from src.trigger import TriggerResult
 
 
@@ -59,7 +60,11 @@ def test_main_fetches_the_pr_exactly_once_and_passes_it_through(tmp_path, monkey
 
     def fake_fetch_pr_diff(fetched_pr):
         received["fetch_pr_diff_pr"] = fetched_pr
-        return TriggerResult(touched_files=["a.py"], diff_text="diff")
+        return TriggerResult(touched_files=["a.py"], diff_text="diff", files=[])
+
+    def fake_triage_files(files):
+        received["triage_files"] = files
+        return TriageResult(touched_files=["a.py"], diff_text="diff")
 
     def fake_run_review(run_pr, openai_client, touched_files, diff_text):
         received["run_review_pr"] = run_pr
@@ -67,12 +72,14 @@ def test_main_fetches_the_pr_exactly_once_and_passes_it_through(tmp_path, monkey
         received["diff_text"] = diff_text
 
     monkeypatch.setattr(main_module, "fetch_pr_diff", fake_fetch_pr_diff)
+    monkeypatch.setattr(main_module, "triage_files", fake_triage_files)
     monkeypatch.setattr(main_module, "run_review", fake_run_review)
 
     main_module.main()
 
     assert repo.get_pull_calls == [42]
     assert received["fetch_pr_diff_pr"] is pr
+    assert received["triage_files"] == []
     assert received["run_review_pr"] is pr
     assert received["touched_files"] == ["a.py"]
     assert received["diff_text"] == "diff"
