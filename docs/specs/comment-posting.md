@@ -10,8 +10,9 @@ Context: [architecture.md](../../architecture.md) step 4, [ADR-003](../adrs/adr-
 3. Inline comments from a prior run are tracked so that re-pushing with the same findings doesn't duplicate comments on lines already flagged, and findings that no longer apply (the issue was fixed) have their inline comment removed or resolved rather than left stale.
 4. A "no findings" result from diff-review produces an explicit "no issues found" summary comment — not silence. The developer should always get confirmation the bot ran.
 5. A failure result from diff-review (it couldn't complete the review) produces a summary comment stating the review failed to complete — not silence.
-6. Comments are posted using the GitHub Actions-provided `GITHUB_TOKEN`, not a personal access token ([AGENTS.md](../../AGENTS.md) secrets rule).
-7. All of the bot's comments/reviews use a consistent identity and marker so this capability can reliably find its own prior comment, never mistaking another user's comment for its own.
+6. A partial result from diff-review — some files' findings came back, but one or more files' calls failed ([ADR-011](../adrs/adr-011-fan-out-per-file.md)) — produces a summary comment that includes the successful findings' counts *and* explicitly names the file(s) that could not be reviewed. This is distinct from requirement 5 (total failure): the review did partially complete, and the comment says so plainly rather than presenting the result as if every touched file was covered.
+7. Comments are posted using the GitHub Actions-provided `GITHUB_TOKEN`, not a personal access token ([AGENTS.md](../../AGENTS.md) secrets rule).
+8. All of the bot's comments/reviews use a consistent identity and marker so this capability can reliably find its own prior comment, never mistaking another user's comment for its own.
 
 ## Scenarios
 
@@ -36,15 +37,21 @@ Context: [architecture.md](../../architecture.md) step 4, [ADR-003](../adrs/adr-
 - Then it creates or updates the summary comment to explicitly state no issues were found
 
 **diff-review failure**
-- Given diff-review reports a failure for this run
+- Given diff-review reports a total failure for this run (every file's call failed)
 - When comment-posting runs
 - Then it creates or updates the summary comment to state the review could not complete
+
+**diff-review partial result**
+- Given diff-review returns findings for some files and an explicit list of file(s) that could not be reviewed
+- When comment-posting runs
+- Then the summary comment includes the normal findings counts and separately names the file(s) that could not be reviewed, rather than presenting the result as full PR coverage
 
 ## Definition of Done
 - [x] First run on a PR creates a summary comment (with marker) and inline comments for high-confidence findings
 - [x] A re-push with unchanged findings updates the existing summary comment in place, with no duplicate inline comments — observed directly: same comment IDs across repeated pushes
 - [x] A fixed finding has its inline comment removed/resolved on the next run, not left stale — observed directly: inline comment deleted once its finding disappeared
 - [x] A "no findings" result produces an explicit "no issues found" comment, not silence
-- [x] A diff-review failure produces a comment stating review could not complete, not silence
+- [x] A total diff-review failure produces a comment stating review could not complete, not silence
+- [x] A partial diff-review result produces a summary comment naming the unreviewed file(s) alongside the findings that did come back
 - [x] All comments are posted using the Actions-provided `GITHUB_TOKEN`, no personal token
 - [x] The bot's own prior comment/review is reliably located via its marker/identity, never confused with another user's comment — observed directly (a real human comment was never touched across 4 live runs) and defended with regression tests for a marker-containing foreign comment
