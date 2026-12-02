@@ -6,6 +6,7 @@ from azure.ai.projects import AIProjectClient
 from azure.identity import DefaultAzureCredential
 from github import Github
 
+from src.file_triage import triage_files
 from src.orchestrator import run_review
 from src.trigger import fetch_pr_diff
 
@@ -35,11 +36,20 @@ def main() -> None:
         len(trigger_result.diff_text),
     )
 
+    triage_result = triage_files(trigger_result.files)
+    logger.info(
+        "PR #%d (%s): triage kept %d/%d touched file(s)",
+        pr.number,
+        pr.head.sha,
+        len(triage_result.touched_files),
+        len(trigger_result.touched_files),
+    )
+
     credential = DefaultAzureCredential()
     project_client = AIProjectClient(endpoint=foundry_endpoint, credential=credential, allow_preview=True)
     openai_client = project_client.get_openai_client(agent_name=foundry_agent_name)
 
-    run_review(pr, openai_client, trigger_result.touched_files, trigger_result.diff_text)
+    run_review(pr, openai_client, triage_result.touched_files, triage_result.diff_text)
 
 
 if __name__ == "__main__":
