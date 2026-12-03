@@ -1,4 +1,4 @@
-from src.trigger import fetch_pr_diff
+from src.trigger import FilePatch, fetch_pr_diff
 
 
 class FakeFile:
@@ -15,7 +15,7 @@ class FakePullRequest:
         return self._files
 
 
-def test_fetch_pr_diff_returns_touched_files_and_combined_diff():
+def test_fetch_pr_diff_returns_touched_files_and_their_patches():
     files = [
         FakeFile("src/example.py", "@@ -1,2 +1,2 @@\n-return a / b\n+return a / b  # fixed"),
         FakeFile("src/other.py", "@@ -1 +1 @@\n-old\n+new"),
@@ -25,31 +25,17 @@ def test_fetch_pr_diff_returns_touched_files_and_combined_diff():
     result = fetch_pr_diff(pr)
 
     assert result.touched_files == ["src/example.py", "src/other.py"]
-    assert "--- a/src/example.py" in result.diff_text
-    assert "+++ b/src/example.py" in result.diff_text
-    assert "--- a/src/other.py" in result.diff_text
+    assert result.files == [
+        FilePatch(filename="src/example.py", patch="@@ -1,2 +1,2 @@\n-return a / b\n+return a / b  # fixed"),
+        FilePatch(filename="src/other.py", patch="@@ -1 +1 @@\n-old\n+new"),
+    ]
 
 
-def test_fetch_pr_diff_skips_diff_text_for_files_without_a_patch():
+def test_fetch_pr_diff_keeps_a_null_patch_for_files_without_one():
     files = [FakeFile("assets/logo.png", None)]
     pr = FakePullRequest(files)
 
     result = fetch_pr_diff(pr)
 
     assert result.touched_files == ["assets/logo.png"]
-    assert result.diff_text == ""
-
-
-def test_fetch_pr_diff_returns_per_file_patches():
-    files = [
-        FakeFile("src/example.py", "@@ -1 +1 @@\n-old\n+new"),
-        FakeFile("assets/logo.png", None),
-    ]
-    pr = FakePullRequest(files)
-
-    result = fetch_pr_diff(pr)
-
-    assert [(f.filename, f.patch) for f in result.files] == [
-        ("src/example.py", "@@ -1 +1 @@\n-old\n+new"),
-        ("assets/logo.png", None),
-    ]
+    assert result.files == [FilePatch(filename="assets/logo.png", patch=None)]
