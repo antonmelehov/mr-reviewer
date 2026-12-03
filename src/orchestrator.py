@@ -2,18 +2,20 @@ import logging
 
 from src.comment_posting import post_failure, post_success
 from src.diff_review import OpenAIClientLike, review_files
-from src.github_types import PullRequestLike
+from src.github_types import PullRequestLike, RepositoryLike
 from src.trigger import FilePatch
 
 logger = logging.getLogger(__name__)
 
 
-def run_review(pr: PullRequestLike, openai_client: OpenAIClientLike, files: list[FilePatch]) -> None:
+def run_review(
+    pr: PullRequestLike, openai_client: OpenAIClientLike, files: list[FilePatch], repo: RepositoryLike
+) -> None:
     if not files:
         post_success(pr, findings=[], failed_files=[])
         return
 
-    result = review_files(openai_client, files)
+    result = review_files(openai_client, files, repo, ref=pr.head.sha)
 
     if not result.findings and len(result.failed_files) == len(files):
         logger.error("diff review failed for all %d file(s)", len(files))

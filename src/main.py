@@ -25,15 +25,15 @@ def main() -> None:
     pr_number = event["pull_request"]["number"]
 
     github = Github(github_token)
-    pr = github.get_repo(repo_full_name).get_pull(pr_number)
+    repo = github.get_repo(repo_full_name)
+    pr = repo.get_pull(pr_number)
 
     trigger_result = fetch_pr_diff(pr)
     logger.info(
-        "PR #%d (%s): fetched %d touched file(s), %d chars of diff",
+        "PR #%d (%s): fetched %d touched file(s)",
         pr.number,
         pr.head.sha,
         len(trigger_result.touched_files),
-        len(trigger_result.diff_text),
     )
 
     triage_result = triage_files(trigger_result.files)
@@ -49,7 +49,7 @@ def main() -> None:
     project_client = AIProjectClient(endpoint=foundry_endpoint, credential=credential, allow_preview=True)
     openai_client = project_client.get_openai_client(agent_name=foundry_agent_name)
 
-    run_review(pr, openai_client, triage_result.files)
+    run_review(pr, openai_client, triage_result.files, repo)
 
 
 if __name__ == "__main__":

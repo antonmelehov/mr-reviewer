@@ -4,6 +4,8 @@ from concurrent.futures import Executor, ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Protocol
 
+from src.github_types import RepositoryLike
+from src.repo_tools import RepoToolError, execute_tool
 from src.trigger import FilePatch
 
 logger = logging.getLogger(__name__)
@@ -11,14 +13,28 @@ logger = logging.getLogger(__name__)
 VALID_CATEGORIES = {"bug", "security", "missing_test", "style"}
 VALID_SEVERITIES = {"high", "medium", "low"}
 MAX_WORKERS = 8
+MAX_TOOL_ROUNDS = 4
+HARD_FAILURE_STATUSES = {"failed", "cancelled", "incomplete"}
+
+
+class _FunctionCall(Protocol):
+    type: str
+    call_id: str
+    name: str
+    arguments: str
 
 
 class _Response(Protocol):
+    id: str
+    status: str | None
+    output: list[_FunctionCall]
     output_text: str
 
 
 class _Responses(Protocol):
-    def create(self, input: str) -> _Response: ...
+    def create(
+        self, input: str | list[dict], previous_response_id: str | None = None
+    ) -> _Response: ...
 
 
 class OpenAIClientLike(Protocol):
@@ -51,7 +67,11 @@ class FanOutResult:
 
 
 def review_files(
-    openai_client: OpenAIClientLike, files: list[FilePatch], executor: Executor | None = None
+    openai_client: OpenAIClientLike,
+    files: list[FilePatch],
+    repo: RepositoryLike,
+    ref: str,
+    executor: Executor | None = None,
 ) -> FanOutResult:
     logger.info("reviewing %d file(s) in parallel", len(files))
 
@@ -59,7 +79,7 @@ def review_files(
     pool = executor or ThreadPoolExecutor(max_workers=min(len(files), MAX_WORKERS) or 1)
 
     try:
-        futures = [pool.submit(_review_one_file, openai_client, file) for file in files]
+        futures = [pool.submit(_review_one_file, openai_client, file, repo, ref) for file in files]
 
         findings: list[Finding] = []
         failed_files: list[FileFailure] = []
@@ -82,21 +102,23 @@ def review_files(
     return FanOutResult(findings=findings, failed_files=failed_files)
 
 
-def _review_one_file(openai_client: OpenAIClientLike, file: FilePatch) -> list[Finding]:
+def _review_one_file(
+    openai_client: OpenAIClientLike, file: FilePatch, repo: RepositoryLike, ref: str
+) -> list[Finding]:
     touched_files = [file.filename]
     diff_text = f"--- a/{file.filename}\n+++ b/{file.filename}\n{file.patch}" if file.patch else ""
 
     logger.info("reviewing %s: %d chars of diff text", file.filename, len(diff_text))
 
     user_input = f"Touched files: {json.dumps(touched_files)}\n\nDiff:\n{diff_text}"
-    response = _call_agent(openai_client, user_input)
+    response = _run_tool_loop(openai_client, file.filename, user_input, repo, ref)
 
     try:
         findings = _parse_findings(response.output_text, touched_files)
     except DiffReviewError as exc:
         logger.warning("%s: response failed to parse, attempting repair: %s", file.filename, exc)
         repair_input = _build_repair_input(user_input, response.output_text, exc)
-        repair_response = _call_agent(openai_client, repair_input)
+        repair_response = _run_tool_loop(openai_client, file.filename, repair_input, repo, ref)
         try:
             findings = _parse_findings(repair_response.output_text, touched_files)
         except DiffReviewError:
@@ -108,9 +130,49 @@ def _review_one_file(openai_client: OpenAIClientLike, file: FilePatch) -> list[F
     return findings
 
 
-def _call_agent(openai_client: OpenAIClientLike, user_input: str) -> _Response:
+def _run_tool_loop(
+    openai_client: OpenAIClientLike, filename: str, user_input: str, repo: RepositoryLike, ref: str
+) -> _Response:
+    response = _call_agent(openai_client, user_input)
+
+    for round_number in range(1, MAX_TOOL_ROUNDS + 1):
+        if response.status in HARD_FAILURE_STATUSES:
+            raise DiffReviewError(f"Foundry agent response had status {response.status!r}")
+
+        tool_calls = [item for item in response.output if item.type == "function_call"]
+        if not tool_calls:
+            return response
+
+        logger.info(
+            "%s: round %d, executing %d tool call(s)", filename, round_number, len(tool_calls)
+        )
+        tool_outputs = [_execute_tool_call(call, repo, ref) for call in tool_calls]
+        response = _call_agent(openai_client, tool_outputs, previous_response_id=response.id)
+
+    raise DiffReviewError(f"exceeded {MAX_TOOL_ROUNDS} tool-call round(s) without a final response")
+
+
+def _execute_tool_call(call: _FunctionCall, repo: RepositoryLike, ref: str) -> dict:
     try:
-        return openai_client.responses.create(input=user_input)
+        arguments = json.loads(call.arguments)
+        output = execute_tool(call.name, repo, ref, arguments)
+    except RepoToolError as exc:
+        output = f"error: {exc}"
+    except (json.JSONDecodeError, KeyError) as exc:
+        output = f"error: invalid tool call arguments: {exc}"
+
+    return {"type": "function_call_output", "call_id": call.call_id, "output": output}
+
+
+def _call_agent(
+    openai_client: OpenAIClientLike, agent_input: str | list[dict], previous_response_id: str | None = None
+) -> _Response:
+    kwargs = {"input": agent_input}
+    if previous_response_id is not None:
+        kwargs["previous_response_id"] = previous_response_id
+
+    try:
+        return openai_client.responses.create(**kwargs)
     except Exception as exc:
         logger.error("Foundry agent call failed: %s", exc)
         raise DiffReviewError(f"Foundry agent call failed: {exc}") from exc
