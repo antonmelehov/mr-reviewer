@@ -62,15 +62,16 @@ def test_main_fetches_the_pr_exactly_once_and_passes_it_through(tmp_path, monkey
 
     def fake_fetch_pr_diff(fetched_pr):
         received["fetch_pr_diff_pr"] = fetched_pr
-        return TriggerResult(touched_files=["a.py"], diff_text="diff", files=[kept_file])
+        return TriggerResult(files=[kept_file])
 
     def fake_triage_files(files):
         received["triage_files"] = files
         return TriageResult(files=[kept_file])
 
-    def fake_run_review(run_pr, openai_client, files):
+    def fake_run_review(run_pr, openai_client, files, run_repo):
         received["run_review_pr"] = run_pr
         received["files"] = files
+        received["run_review_repo"] = run_repo
 
     monkeypatch.setattr(main_module, "fetch_pr_diff", fake_fetch_pr_diff)
     monkeypatch.setattr(main_module, "triage_files", fake_triage_files)
@@ -83,3 +84,4 @@ def test_main_fetches_the_pr_exactly_once_and_passes_it_through(tmp_path, monkey
     assert received["triage_files"] == [kept_file]
     assert received["run_review_pr"] is pr
     assert received["files"] == [kept_file]
+    assert received["run_review_repo"] is repo
