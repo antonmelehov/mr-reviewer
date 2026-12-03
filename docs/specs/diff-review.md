@@ -2,11 +2,11 @@
 
 Capability: given the kept (post-triage) files from [file-triage](file-triage.md), produce structured review findings by calling the Foundry agent **once per file, in parallel**, and merging the results. Does not cover how findings get posted on the PR (see [comment-posting](comment-posting.md)).
 
-Context: [architecture.md](../../architecture.md) step 3, [ADR-004](../adrs/adr-004-agent-hosting.md) (agent hosting), [ADR-005](../adrs/adr-005-claude-access-path.md) (model access/fallback), [ADR-011](../adrs/adr-011-fan-out-per-file.md) (fan-out per file).
+Context: [architecture.md](../../architecture.md) step 3, [ADR-004](../adrs/adr-004-agent-hosting.md) (agent hosting), [ADR-005](../adrs/adr-005-claude-access-path.md) (model access/fallback), [ADR-011](../adrs/adr-011-fan-out-per-file.md) (fan-out per file), [ADR-012](../adrs/adr-012-read-only-tool-use.md) (read-only tool use).
 
 ## Requirements
 1. Each file's diff is reviewed against four categories: obvious bugs, security smells, missing tests/null-checks, style.
-2. Review is scoped strictly to each file's own diff — no broader repo context, and no flagging of pre-existing issues outside that file's diff.
+2. **Visibility vs. scope of findings** ([ADR-012](../adrs/adr-012-read-only-tool-use.md)): the agent may use read-only tools to look beyond the diff hunk it was given — fetching a file's full current content, or listing the repo's file tree — to resolve ambiguity about what it's reviewing (e.g. whether a null check is genuinely missing, or handled outside the hunk; whether a test file exists under some naming convention). This is visibility, not scope: findings are still limited to the file's own diff — a pre-existing issue the agent happens to see while reading for context, outside what changed, is still never flagged. No tool gives the agent any other file's *diff* or content beyond the one being reviewed, and nothing instructs it to compare files against each other (cross-file duplication/reuse analysis is explicitly out of scope — see [ADR-012](../adrs/adr-012-read-only-tool-use.md)).
 3. Review is performed by one Foundry call per kept file, run in parallel via a thread pool, rather than one call for the whole PR ([ADR-011](../adrs/adr-011-fan-out-per-file.md)) — addressing [ADR-008](../adrs/adr-008-primary-model-quota.md)'s documented quality degradation on multi-file requests. Each call targets the Azure AI Foundry agent configured with a catalog model ([ADR-004](../adrs/adr-004-agent-hosting.md); currently `gpt-oss-120b`, not Claude, due to subscription quota constraints — see [ADR-008](../adrs/adr-008-primary-model-quota.md)). No direct Anthropic API call happens here — that's the manual fallback runbook in [ADR-005](../adrs/adr-005-claude-access-path.md), not automatic code in this capability. The agent's instructions are checked into this repo as the authoritative copy — see [diff-review-agent-instructions.md](diff-review-agent-instructions.md) — since they otherwise only live in the Foundry portal and must stay in lockstep with `src/diff_review.py`'s parsing.
 4. Each finding includes: category, location (file, and line where applicable — not every finding is line-anchored, e.g. "missing tests for this change" may be file-level), a severity level, and a human-readable message. "Confidence" and "severity" are not two separate fields — the implementation has a single `severity` field (`high`/`medium`/`low`) that doubles as the confidence signal comment-posting uses to decide what goes inline vs. summary-only ([comment-posting.md](comment-posting.md) treats `severity == "high"` as "high-confidence").
 5. If a single file's Foundry call fails or times out (including surviving its repair attempt per requirement 7), that file's failure never silently disappears and never produces fabricated findings for that file — it is recorded explicitly (requirement 8).
@@ -15,6 +15,8 @@ Context: [architecture.md](../../architecture.md) step 3, [ADR-004](../adrs/adr-
 8. **Partial-failure contract** ([ADR-011](../adrs/adr-011-fan-out-per-file.md)): if some but not all files' calls fail, the step returns the successful files' findings plus an explicit list of which file(s) could not be reviewed — a labeled partial result, not the fabricated-completeness outcome requirement 5 forbids. If **all** files' calls fail, the step reports a total failure for the run, exactly as before fan-out.
 9. Every run is logged: which files were reviewed, what findings (or per-file failure) came back, including whether a repair attempt was made and its outcome.
 10. No auto-fix or auto-merge action is taken, regardless of findings.
+11. **Tool-call loop** ([ADR-012](../adrs/adr-012-read-only-tool-use.md)): when the agent's response contains a tool call, the step executes it (`get_file_content` or `list_repo_files`, both resolved at the PR's head commit) and sends the result back in a follow-up call, repeating until the agent's response is complete. This is bounded by a fixed round cap per file; if the agent is still calling tools once the cap is reached, that file's review is treated as failed per requirement 5/8 — not forced to a final answer under a tool restriction it wasn't given upfront.
+12. A tool execution error (e.g. `get_file_content` for a path that doesn't exist) is returned to the agent as a tool result it can reason about, not raised as an exception that aborts the file's review outright. Only exhausting the round cap (requirement 11) is a hard per-file failure.
 
 ## Scenarios
 
@@ -58,6 +60,21 @@ Context: [architecture.md](../../architecture.md) step 3, [ADR-004](../adrs/adr-
 - When diff-review runs
 - Then findings are limited to file A's own diff; the pre-existing issue in file B is not flagged
 
+**Tool call resolves missing context**
+- Given the diff hunk alone doesn't show whether a null check is handled outside it, and the agent calls `get_file_content` to check
+- When diff-review runs for that file
+- Then the tool result is fed back to the agent, and the final findings reflect what the full file content showed (e.g. no finding, because the check exists outside the hunk)
+
+**Tool call on a missing path returns an error the agent can see**
+- Given the agent calls `get_file_content` for a path that doesn't exist
+- When diff-review runs for that file
+- Then a tool-result error is sent back to the agent (not an exception that aborts the review), and the agent can still complete the review
+
+**Tool-call loop exceeds its round cap**
+- Given the agent keeps requesting tool calls past the fixed round cap for one file
+- When diff-review runs for that file
+- Then that file's review is treated as failed, following the same partial-failure contract as any other per-file failure — not forced to answer without further tool access
+
 ## Definition of Done
 - [x] A file with no issues returns an explicit no-findings result for that file without erroring
 - [x] A file with known issues in each of the four categories returns a finding for each, with category, location, severity, and message — observed in the full e2e validation run (PR #5): bug, missing_test, security, and style all returned in one run
@@ -69,3 +86,6 @@ Context: [architecture.md](../../architecture.md) step 3, [ADR-004](../adrs/adr-
 - [x] A malformed repair response causes that file's call to be treated as failed, with no third call attempted
 - [x] Every run's input (files reviewed) and output (findings or per-file failure) is logged
 - [x] No auto-fix or auto-merge action occurs regardless of findings
+- [x] A tool call (`get_file_content` or `list_repo_files`) is executed, its result fed back to the agent, and the agent's final findings reflect that result
+- [x] A tool call for a missing/invalid path returns a tool-result error to the agent rather than raising, and the review still completes
+- [x] Exceeding the tool-call round cap for one file produces a `FileFailure` for that file, following the existing partial-failure contract
