@@ -19,9 +19,11 @@ Respond with only a JSON object, no prose outside it, in this exact shape:
 line is omitted or null when a finding isn't tied to a specific line (e.g. "missing tests for this change" at file level). If there are no issues, respond with {"findings": []} — never fabricate a finding to have something to say, and never omit the findings key.
 ```
 
-## Model-specific settings (as of 2026-12-03)
+## Model-specific settings (as of 2026-12-04)
 
 - Model: `gpt-oss-120b` (see [ADR-008](../adrs/adr-008-primary-model-quota.md))
 - Reasoning effort: bumped from `low` to a higher setting after ADR-008's documented large-diff quality limitation
 - Reasoning summary: `None` — `gpt-oss-120b` doesn't support this sub-option (see diff-review.md's history)
-- Tools: `get_file_content(path)` and `list_repo_files()`, both read-only, resolved at the PR's head commit — see [ADR-012](../adrs/adr-012-read-only-tool-use.md). The agent can see beyond the diff hunk when it chooses to, but what it's allowed to *flag* is unchanged: still scoped strictly to the diff it was given (`src/diff_review.py`'s out-of-scope-finding filter still drops anything outside the reviewed file).
+- Tools (agent version 6):
+  - `get_file_content(path)` and `list_repo_files()` — the two read-only tools covered by this spec and [ADR-012](../adrs/adr-012-read-only-tool-use.md), both resolved at the PR's head commit and both executed by `src/diff_review.py`/`src/repo_tools.py` (schema declared here and in `TOOL_DEFINITIONS`; Foundry cannot run them itself). The agent can see beyond the diff hunk when it chooses to, but what it's allowed to *flag* is unchanged: still scoped strictly to the diff it was given (`src/diff_review.py`'s out-of-scope-finding filter still drops anything outside the reviewed file).
+  - `web_search_92lxn5` — an MCP tool backed by the `mr-reviewer-diff-review-toolbox-spl1fhqr` toolbox, configured directly in the Foundry portal (not via `src/repo_tools.py` — Foundry resolves and executes this one server-side, nothing in this repo's code handles it). Out of scope for [ADR-012](../adrs/adr-012-read-only-tool-use.md) and [diff-review.md](diff-review.md), which only cover the two repo-reading tools above; this entry exists solely so this file doesn't drift from what's actually deployed on the agent.
