@@ -26,3 +26,4 @@ jobs:
           azure-subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
           foundry-project-endpoint: ${{ vars.FOUNDRY_PROJECT_ENDPOINT }}
           foundry-agent-name: ${{ vars.FOUNDRY_AGENT_NAME }}
+          foundry-skeptic-agent-name: ${{ vars.FOUNDRY_SKEPTIC_AGENT_NAME }}

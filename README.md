@@ -45,6 +45,7 @@ jobs:
           azure-subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
           foundry-project-endpoint: ${{ vars.FOUNDRY_PROJECT_ENDPOINT }}
           foundry-agent-name: ${{ vars.FOUNDRY_AGENT_NAME }}
+          foundry-skeptic-agent-name: ${{ vars.FOUNDRY_SKEPTIC_AGENT_NAME }}
 ```
 
 The Azure values come from the adopter's own OIDC app registration, federated credential (scoped to `repo:<org>/<repo>:pull_request`), and RBAC grant on their own Foundry resource — not provided by this repo.

@@ -20,6 +20,9 @@ inputs:
   foundry-agent-name:
     description: 'Name of the Foundry agent configured to review diffs (see docs/specs/diff-review.md)'
     required: true
+  foundry-skeptic-agent-name:
+    description: 'Name of the Foundry agent configured to verify findings (see docs/specs/finding-verification.md)'
+    required: true
   github-token:
     description: 'Token used to fetch the diff and post comments'
     required: false
@@ -51,4 +54,5 @@ runs:
         GITHUB_TOKEN: ${{ inputs.github-token }}
         FOUNDRY_PROJECT_ENDPOINT: ${{ inputs.foundry-project-endpoint }}
         FOUNDRY_AGENT_NAME: ${{ inputs.foundry-agent-name }}
+        FOUNDRY_SKEPTIC_AGENT_NAME: ${{ inputs.foundry-skeptic-agent-name }}
       run: python -m src.main
