@@ -19,6 +19,7 @@ def main() -> None:
     repo_full_name = os.environ["GITHUB_REPOSITORY"]
     foundry_endpoint = os.environ["FOUNDRY_PROJECT_ENDPOINT"]
     foundry_agent_name = os.environ["FOUNDRY_AGENT_NAME"]
+    foundry_skeptic_agent_name = os.environ["FOUNDRY_SKEPTIC_AGENT_NAME"]
 
     with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as event_file:
         event = json.load(event_file)
@@ -47,9 +48,10 @@ def main() -> None:
 
     credential = DefaultAzureCredential()
     project_client = AIProjectClient(endpoint=foundry_endpoint, credential=credential, allow_preview=True)
-    openai_client = project_client.get_openai_client(agent_name=foundry_agent_name)
+    review_client = project_client.get_openai_client(agent_name=foundry_agent_name)
+    skeptic_client = project_client.get_openai_client(agent_name=foundry_skeptic_agent_name)
 
-    run_review(pr, openai_client, triage_result.files, repo)
+    run_review(pr, review_client, skeptic_client, triage_result.files, repo)
 
 
 if __name__ == "__main__":

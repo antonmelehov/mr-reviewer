@@ -6,12 +6,13 @@ from github import GithubException
 
 from src.diff_review import FileFailure, Finding
 from src.github_types import IssueCommentLike, PullRequestLike, ReviewCommentLike
+from src.skeptic import VerifiedFinding
 
 logger = logging.getLogger(__name__)
 
 SUMMARY_MARKER = "<!-- mr-reviewer:summary -->"
 INLINE_MARKER_RE = re.compile(r"<!-- mr-reviewer:inline:(\w+) -->")
-HIGH_CONFIDENCE_SEVERITY = "high"
+HIGH_CONFIDENCE = "high"
 BOT_LOGIN = "github-actions[bot]"
 
 
@@ -20,10 +21,13 @@ def _is_own_comment(comment: IssueCommentLike | ReviewCommentLike) -> bool:
 
 
 def post_success(
-    pr: PullRequestLike, findings: list[Finding], failed_files: list[FileFailure] | None = None
+    pr: PullRequestLike, verified: list[VerifiedFinding], failed_files: list[FileFailure] | None = None
 ) -> None:
+    findings = [vf.finding for vf in verified]
+    inline_eligible = [vf.finding for vf in verified if vf.confirmed and vf.confidence == HIGH_CONFIDENCE]
+
     _upsert_summary_comment(pr, _build_success_summary(findings, failed_files or []))
-    _reconcile_inline_comments(pr, findings)
+    _reconcile_inline_comments(pr, inline_eligible)
     logger.info("comment-posting complete")
 
 
@@ -65,12 +69,8 @@ def _upsert_summary_comment(pr: PullRequestLike, body: str) -> None:
     logger.info("created new summary comment")
 
 
-def _reconcile_inline_comments(pr: PullRequestLike, findings: list[Finding]) -> None:
-    high_confidence = [
-        finding
-        for finding in findings
-        if finding.severity == HIGH_CONFIDENCE_SEVERITY and finding.line is not None
-    ]
+def _reconcile_inline_comments(pr: PullRequestLike, inline_eligible_findings: list[Finding]) -> None:
+    desired_findings = [finding for finding in inline_eligible_findings if finding.line is not None]
 
     existing_by_key = {}
     for comment in pr.get_review_comments():
@@ -81,7 +81,7 @@ def _reconcile_inline_comments(pr: PullRequestLike, findings: list[Finding]) -> 
             existing_by_key[(comment.path, comment.line, match.group(1))] = comment
 
     desired_keys = set()
-    for finding in high_confidence:
+    for finding in desired_findings:
         key = (finding.file, finding.line, finding.category)
         desired_keys.add(key)
         if key not in existing_by_key:
