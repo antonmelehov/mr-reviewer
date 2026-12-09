@@ -1,11 +1,11 @@
 # Spec: comment-posting
 
-Capability: take the findings (or no-findings, or failure) result from [diff-review](diff-review.md) and post/update comments on the PR, without spamming duplicates on re-push.
+Capability: take the verified findings (or no-findings, or failure) result from [diff-review](diff-review.md) and [finding-verification](finding-verification.md), and post/update comments on the PR, without spamming duplicates on re-push.
 
-Context: [architecture.md](../../architecture.md) step 4, [ADR-003](../adrs/adr-003-comment-posting.md) (hybrid summary + inline, dedup via marker).
+Context: [architecture.md](../../architecture.md) step 4, [ADR-003](../adrs/adr-003-comment-posting.md) (hybrid summary + inline, dedup via marker), [ADR-013](../adrs/adr-013-skeptic-verification.md) (confidence now comes from the skeptic, not severity).
 
 ## Requirements
-1. One summary comment is posted per PR, carrying an overview and severity/category counts, plus inline comments for high-confidence findings only (per [ADR-003](../adrs/adr-003-comment-posting.md)'s hybrid approach).
+1. One summary comment is posted per PR, carrying an overview and severity/category counts, plus inline comments for high-confidence findings only (per [ADR-003](../adrs/adr-003-comment-posting.md)'s hybrid approach). "High-confidence" means [finding-verification.md](finding-verification.md) returned `confirmed: true` and `confidence: "high"` for that finding — **not** the finding's own `severity` ([ADR-013](../adrs/adr-013-skeptic-verification.md) separates these two concepts; severity still drives the summary's "by severity" breakdown, confidence alone drives inline-eligibility).
 2. The summary comment is located via a hidden marker and updated in place (not recreated) on every subsequent push to the same PR.
 3. Inline comments from a prior run are tracked so that re-pushing with the same findings doesn't duplicate comments on lines already flagged, and findings that no longer apply (the issue was fixed) have their inline comment removed or resolved rather than left stale.
 4. A "no findings" result from diff-review produces an explicit "no issues found" summary comment — not silence. The developer should always get confirmation the bot ran.
@@ -13,6 +13,8 @@ Context: [architecture.md](../../architecture.md) step 4, [ADR-003](../adrs/adr-
 6. A partial result from diff-review — some files' findings came back, but one or more files' calls failed ([ADR-011](../adrs/adr-011-fan-out-per-file.md)) — produces a summary comment that includes the successful findings' counts *and* explicitly names the file(s) that could not be reviewed. This is distinct from requirement 5 (total failure): the review did partially complete, and the comment says so plainly rather than presenting the result as if every touched file was covered.
 7. Comments are posted using the GitHub Actions-provided `GITHUB_TOKEN`, not a personal access token ([AGENTS.md](../../AGENTS.md) secrets rule).
 8. All of the bot's comments/reviews use a consistent identity and marker so this capability can reliably find its own prior comment, never mistaking another user's comment for its own.
+9. A finding the skeptic disproved never reaches this capability at all — it is dropped upstream (`src/orchestrator.py`, per [ADR-013](../adrs/adr-013-skeptic-verification.md)). This capability has no "dismissed" display for it; a disproved finding's absence is indistinguishable from it never having been raised.
+10. A finding the skeptic could not verify (its file's verification call failed outright, even after a repair attempt) is never promoted to inline, regardless of the finding's own severity — it is included in the summary's counts like any other surviving finding, but treated the same as a non-high-confidence finding for inline purposes.
 
 ## Scenarios
 
@@ -46,6 +48,16 @@ Context: [architecture.md](../../architecture.md) step 4, [ADR-003](../adrs/adr-
 - When comment-posting runs
 - Then the summary comment includes the normal findings counts and separately names the file(s) that could not be reviewed, rather than presenting the result as full PR coverage
 
+**Disproved finding is absent**
+- Given the skeptic disproved one of the proposer's findings
+- When comment-posting runs
+- Then that finding does not appear in the summary counts or as an inline comment — its absence is indistinguishable from never having been raised
+
+**Unverified finding stays summary-only**
+- Given a finding's file could not be verified (the skeptic's call for that file failed outright, even after a repair attempt)
+- When comment-posting runs
+- Then that finding is included in the summary's counts but is never posted as an inline comment, regardless of its severity
+
 ## Definition of Done
 - [x] First run on a PR creates a summary comment (with marker) and inline comments for high-confidence findings
 - [x] A re-push with unchanged findings updates the existing summary comment in place, with no duplicate inline comments — observed directly: same comment IDs across repeated pushes
@@ -55,3 +67,5 @@ Context: [architecture.md](../../architecture.md) step 4, [ADR-003](../adrs/adr-
 - [x] A partial diff-review result produces a summary comment naming the unreviewed file(s) alongside the findings that did come back
 - [x] All comments are posted using the Actions-provided `GITHUB_TOKEN`, no personal token
 - [x] The bot's own prior comment/review is reliably located via its marker/identity, never confused with another user's comment — observed directly (a real human comment was never touched across 4 live runs) and defended with regression tests for a marker-containing foreign comment
+- [x] A disproved finding never appears in the summary counts or as an inline comment
+- [x] An unverified finding appears in the summary counts but is never posted inline, regardless of severity
