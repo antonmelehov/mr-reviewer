@@ -3,7 +3,9 @@ import json
 import src.orchestrator as orchestrator_module
 from src.diff_review import Finding
 from src.orchestrator import run_review
+from src.skeptic import VerifiedFinding
 from src.trigger import FilePatch
+from tests.fakes import NeverCalledRepository
 
 
 class FakeResponse:
@@ -43,23 +45,27 @@ class FakePullRequest:
     head = FakeHead()
 
 
-class FakeRepository:
-    def get_contents(self, path, ref):
-        raise AssertionError("not expected to be called in these tests")
-
-    def get_git_tree(self, sha, recursive=False):
-        raise AssertionError("not expected to be called in these tests")
-
-
 def _file(filename):
     return FilePatch(filename=filename, patch="@@ -1 +1 @@\n-old\n+new")
 
 
-def _patch_post_functions(monkeypatch):
-    posted = {"findings": None, "failed_files": None, "error_message": None}
+def _confirmed(finding, confidence="high"):
+    return VerifiedFinding(finding=finding, confirmed=True, confidence=confidence, reasoning="ok")
 
-    def fake_post_success(pr, findings, failed_files=None):
-        posted["findings"] = findings
+
+def _disproved(finding):
+    return VerifiedFinding(finding=finding, confirmed=False, confidence=None, reasoning="not real")
+
+
+def _unverified(finding):
+    return VerifiedFinding(finding=finding, confirmed=None, confidence=None, reasoning=None)
+
+
+def _patch_post_functions(monkeypatch):
+    posted = {"verified": None, "failed_files": None, "error_message": None}
+
+    def fake_post_success(pr, verified, failed_files=None):
+        posted["verified"] = verified
         posted["failed_files"] = failed_files
 
     def fake_post_failure(pr, error_message):
@@ -70,56 +76,159 @@ def _patch_post_functions(monkeypatch):
     return posted
 
 
-def test_run_review_posts_findings_on_success(monkeypatch):
+def _patch_verify_findings(monkeypatch, result):
+    """Stubs verify_findings (tested on its own in test_skeptic.py) so orchestrator tests focus
+    purely on sequencing/policy: did it get called with the right findings, and does orchestrator
+    correctly drop disproved / keep unverified verdicts."""
+    received = {}
+
+    def fake_verify_findings(skeptic_client, findings, repo, ref):
+        received["skeptic_client"] = skeptic_client
+        received["findings"] = findings
+        received["repo"] = repo
+        received["ref"] = ref
+        return result
+
+    monkeypatch.setattr(orchestrator_module, "verify_findings", fake_verify_findings)
+    return received
+
+
+def test_run_review_posts_confirmed_findings_on_success(monkeypatch):
     posted = _patch_post_functions(monkeypatch)
-    client = FakeOpenAIClient(
+    review_client = FakeOpenAIClient(
         {"a.py": [{"findings": [{"category": "bug", "file": "a.py", "line": 1, "severity": "high", "message": "x"}]}]}
     )
+    finding = Finding(category="bug", file="a.py", line=1, severity="high", message="x")
+    verify_calls = _patch_verify_findings(monkeypatch, [_confirmed(finding)])
 
-    run_review(pr=FakePullRequest(), openai_client=client, files=[_file("a.py")], repo=FakeRepository())
+    run_review(
+        pr=FakePullRequest(),
+        review_client=review_client,
+        skeptic_client="skeptic-client",
+        files=[_file("a.py")],
+        repo=NeverCalledRepository(),
+    )
 
     assert posted["error_message"] is None
-    assert posted["findings"] == [Finding(category="bug", file="a.py", line=1, severity="high", message="x")]
+    assert posted["verified"] == [_confirmed(finding)]
     assert posted["failed_files"] == []
+    assert verify_calls["findings"] == [finding]
+    assert verify_calls["skeptic_client"] == "skeptic-client"
+
+
+def test_run_review_drops_disproved_findings_before_posting(monkeypatch):
+    posted = _patch_post_functions(monkeypatch)
+    review_client = FakeOpenAIClient(
+        {"a.py": [{"findings": [{"category": "bug", "file": "a.py", "line": 1, "severity": "high", "message": "x"}]}]}
+    )
+    finding = Finding(category="bug", file="a.py", line=1, severity="high", message="x")
+    _patch_verify_findings(monkeypatch, [_disproved(finding)])
+
+    run_review(
+        pr=FakePullRequest(),
+        review_client=review_client,
+        skeptic_client="skeptic-client",
+        files=[_file("a.py")],
+        repo=NeverCalledRepository(),
+    )
+
+    assert posted["error_message"] is None
+    assert posted["verified"] == []
+
+
+def test_run_review_keeps_unverified_findings(monkeypatch):
+    posted = _patch_post_functions(monkeypatch)
+    review_client = FakeOpenAIClient(
+        {"a.py": [{"findings": [{"category": "bug", "file": "a.py", "line": 1, "severity": "high", "message": "x"}]}]}
+    )
+    finding = Finding(category="bug", file="a.py", line=1, severity="high", message="x")
+    _patch_verify_findings(monkeypatch, [_unverified(finding)])
+
+    run_review(
+        pr=FakePullRequest(),
+        review_client=review_client,
+        skeptic_client="skeptic-client",
+        files=[_file("a.py")],
+        repo=NeverCalledRepository(),
+    )
+
+    assert posted["error_message"] is None
+    assert posted["verified"] == [_unverified(finding)]
 
 
 def test_run_review_posts_partial_result_when_some_files_fail(monkeypatch):
     posted = _patch_post_functions(monkeypatch)
-    client = FakeOpenAIClient(
+    review_client = FakeOpenAIClient(
         {
             "a.py": [{"findings": [{"category": "bug", "file": "a.py", "line": 1, "severity": "high", "message": "x"}]}],
             "b.py": [TimeoutError("boom")],
         }
     )
+    finding = Finding(category="bug", file="a.py", line=1, severity="high", message="x")
+    _patch_verify_findings(monkeypatch, [_confirmed(finding)])
 
     run_review(
         pr=FakePullRequest(),
-        openai_client=client,
+        review_client=review_client,
+        skeptic_client="skeptic-client",
         files=[_file("a.py"), _file("b.py")],
-        repo=FakeRepository(),
+        repo=NeverCalledRepository(),
     )
 
     assert posted["error_message"] is None
-    assert posted["findings"] == [Finding(category="bug", file="a.py", line=1, severity="high", message="x")]
+    assert posted["verified"] == [_confirmed(finding)]
     assert [f.filename for f in posted["failed_files"]] == ["b.py"]
 
 
 def test_run_review_posts_error_message_when_all_files_fail(monkeypatch):
     posted = _patch_post_functions(monkeypatch)
-    client = FakeOpenAIClient({"a.py": [TimeoutError("boom")]})
+    review_client = FakeOpenAIClient({"a.py": [TimeoutError("boom")]})
+    verify_calls = _patch_verify_findings(monkeypatch, [])
 
-    run_review(pr=FakePullRequest(), openai_client=client, files=[_file("a.py")], repo=FakeRepository())
+    run_review(
+        pr=FakePullRequest(),
+        review_client=review_client,
+        skeptic_client="skeptic-client",
+        files=[_file("a.py")],
+        repo=NeverCalledRepository(),
+    )
 
-    assert posted["findings"] is None
+    assert posted["verified"] is None
     assert posted["error_message"] is not None
+    assert verify_calls == {}
+
+
+def test_run_review_clean_diff_no_findings(monkeypatch):
+    posted = _patch_post_functions(monkeypatch)
+    review_client = FakeOpenAIClient({"a.py": [{"findings": []}]})
+    _patch_verify_findings(monkeypatch, [])
+
+    run_review(
+        pr=FakePullRequest(),
+        review_client=review_client,
+        skeptic_client="skeptic-client",
+        files=[_file("a.py")],
+        repo=NeverCalledRepository(),
+    )
+
+    assert posted["error_message"] is None
+    assert posted["verified"] == []
+    assert posted["failed_files"] == []
 
 
 def test_run_review_with_no_files_posts_an_empty_success(monkeypatch):
     posted = _patch_post_functions(monkeypatch)
-    client = FakeOpenAIClient({})
+    verify_calls = _patch_verify_findings(monkeypatch, [])
 
-    run_review(pr=FakePullRequest(), openai_client=client, files=[], repo=FakeRepository())
+    run_review(
+        pr=FakePullRequest(),
+        review_client=FakeOpenAIClient({}),
+        skeptic_client="skeptic-client",
+        files=[],
+        repo=NeverCalledRepository(),
+    )
 
     assert posted["error_message"] is None
-    assert posted["findings"] == []
+    assert posted["verified"] == []
     assert posted["failed_files"] == []
+    assert verify_calls == {}

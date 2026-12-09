@@ -37,7 +37,7 @@ class FakeProjectClient:
         pass
 
     def get_openai_client(self, agent_name):
-        return object()
+        return f"openai-client-for-{agent_name}"
 
 
 def test_main_fetches_the_pr_exactly_once_and_passes_it_through(tmp_path, monkeypatch):
@@ -47,7 +47,8 @@ def test_main_fetches_the_pr_exactly_once_and_passes_it_through(tmp_path, monkey
     monkeypatch.setenv("GITHUB_TOKEN", "tok")
     monkeypatch.setenv("GITHUB_REPOSITORY", "owner/repo")
     monkeypatch.setenv("FOUNDRY_PROJECT_ENDPOINT", "https://example")
-    monkeypatch.setenv("FOUNDRY_AGENT_NAME", "agent")
+    monkeypatch.setenv("FOUNDRY_AGENT_NAME", "review-agent")
+    monkeypatch.setenv("FOUNDRY_SKEPTIC_AGENT_NAME", "skeptic-agent")
     monkeypatch.setenv("GITHUB_EVENT_PATH", str(event_path))
 
     pr = FakePullRequest()
@@ -68,8 +69,10 @@ def test_main_fetches_the_pr_exactly_once_and_passes_it_through(tmp_path, monkey
         received["triage_files"] = files
         return TriageResult(files=[kept_file])
 
-    def fake_run_review(run_pr, openai_client, files, run_repo):
+    def fake_run_review(run_pr, review_client, skeptic_client, files, run_repo):
         received["run_review_pr"] = run_pr
+        received["review_client"] = review_client
+        received["skeptic_client"] = skeptic_client
         received["files"] = files
         received["run_review_repo"] = run_repo
 
@@ -85,3 +88,5 @@ def test_main_fetches_the_pr_exactly_once_and_passes_it_through(tmp_path, monkey
     assert received["run_review_pr"] is pr
     assert received["files"] == [kept_file]
     assert received["run_review_repo"] is repo
+    assert received["review_client"] == "openai-client-for-review-agent"
+    assert received["skeptic_client"] == "openai-client-for-skeptic-agent"

@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from src.diff_review import MAX_TOOL_ROUNDS, FileFailure, Finding, review_files
 from src.trigger import FilePatch
+from tests.fakes import NeverCalledRepository
 
 
 class FakeFunctionCall:
@@ -106,20 +107,14 @@ class FakeOpenAIClient:
         self.responses = FakeResponses(scripts, follow_ups=follow_ups)
 
 
-class FakeRepository:
-    def get_contents(self, path, ref):
-        raise AssertionError("not expected to be called in these tests")
-
-    def get_git_tree(self, sha, recursive=False):
-        raise AssertionError("not expected to be called in these tests")
-
-
 def _file(filename, patch="@@ -1 +1 @@\n-old\n+new"):
     return FilePatch(filename=filename, patch=patch)
 
 
 def _review(client, files, repo=None, **kwargs):
-    return review_files(client, files, repo or FakeRepository(), ref="headsha", executor=FakeExecutor(), **kwargs)
+    return review_files(
+        client, files, repo or NeverCalledRepository(), ref="headsha", executor=FakeExecutor(), **kwargs
+    )
 
 
 def test_review_files_returns_findings_for_a_single_file():
@@ -270,7 +265,7 @@ def test_review_files_runs_calls_concurrently_with_a_real_thread_pool():
     files = [_file("a.py"), _file("b.py")]
 
     with ThreadPoolExecutor(max_workers=2) as executor:
-        result = review_files(client, files, FakeRepository(), ref="headsha", executor=executor)
+        result = review_files(client, files, NeverCalledRepository(), ref="headsha", executor=executor)
 
     assert result.findings == []
     assert result.failed_files == []

@@ -2,6 +2,7 @@ from github import GithubException
 
 from src.comment_posting import post_failure, post_success
 from src.diff_review import FileFailure, Finding
+from src.skeptic import VerifiedFinding
 
 
 class FakeUser:
@@ -70,14 +71,22 @@ class FakePullRequest:
         return comment
 
 
-def test_first_run_creates_summary_and_inline_for_high_severity_only():
+def _confirmed(finding, confidence="high"):
+    return VerifiedFinding(finding=finding, confirmed=True, confidence=confidence, reasoning="checked")
+
+
+def _unverified(finding):
+    return VerifiedFinding(finding=finding, confirmed=None, confidence=None, reasoning=None)
+
+
+def test_first_run_creates_summary_and_inline_for_high_confidence_only():
     pr = FakePullRequest()
-    findings = [
-        Finding(category="bug", file="a.py", line=2, severity="high", message="zero div"),
-        Finding(category="style", file="a.py", line=5, severity="low", message="naming"),
+    verified = [
+        _confirmed(Finding(category="bug", file="a.py", line=2, severity="high", message="zero div")),
+        _confirmed(Finding(category="style", file="a.py", line=5, severity="low", message="naming"), confidence="low"),
     ]
 
-    post_success(pr, findings)
+    post_success(pr, verified)
 
     assert len(pr.created_issue_comments) == 1
     assert "<!-- mr-reviewer:summary -->" in pr.created_issue_comments[0].body
@@ -87,12 +96,32 @@ def test_first_run_creates_summary_and_inline_for_high_severity_only():
     assert pr.created_review_comments[0].line == 2
 
 
-def test_high_severity_finding_without_line_gets_no_inline_comment():
+def test_high_confidence_finding_without_line_gets_no_inline_comment():
     pr = FakePullRequest()
-    findings = [Finding(category="missing_test", file="a.py", line=None, severity="high", message="no tests")]
+    verified = [_confirmed(Finding(category="missing_test", file="a.py", line=None, severity="high", message="no tests"))]
 
-    post_success(pr, findings)
+    post_success(pr, verified)
 
+    assert pr.created_review_comments == []
+
+
+def test_unverified_finding_is_summary_only_never_inline():
+    pr = FakePullRequest()
+    verified = [_unverified(Finding(category="bug", file="a.py", line=2, severity="high", message="zero div"))]
+
+    post_success(pr, verified)
+
+    assert "Found 1 issue(s)" in pr.created_issue_comments[0].body
+    assert pr.created_review_comments == []
+
+
+def test_confirmed_but_low_confidence_finding_is_summary_only():
+    pr = FakePullRequest()
+    verified = [_confirmed(Finding(category="bug", file="a.py", line=2, severity="high", message="zero div"), confidence="medium")]
+
+    post_success(pr, verified)
+
+    assert "Found 1 issue(s)" in pr.created_issue_comments[0].body
     assert pr.created_review_comments == []
 
 
@@ -101,9 +130,9 @@ def test_repush_unchanged_findings_updates_summary_and_does_not_duplicate_inline
     existing_inline = FakeReviewComment("a.py", 2, "zero div\n\n<!-- mr-reviewer:inline:bug -->")
     pr = FakePullRequest(issue_comments=[existing_summary], review_comments=[existing_inline])
 
-    findings = [Finding(category="bug", file="a.py", line=2, severity="high", message="zero div")]
+    verified = [_confirmed(Finding(category="bug", file="a.py", line=2, severity="high", message="zero div"))]
 
-    post_success(pr, findings)
+    post_success(pr, verified)
 
     assert pr.created_issue_comments == []
     assert existing_summary.edited_with is not None
@@ -170,12 +199,12 @@ def test_one_failing_inline_comment_does_not_block_the_rest():
     pr = FakePullRequest(review_comments=[stale_inline])
     pr.failing_paths = {"a.py"}
 
-    findings = [
-        Finding(category="bug", file="a.py", line=2, severity="high", message="rejected by GitHub"),
-        Finding(category="security", file="b.py", line=5, severity="high", message="created fine"),
+    verified = [
+        _confirmed(Finding(category="bug", file="a.py", line=2, severity="high", message="rejected by GitHub")),
+        _confirmed(Finding(category="security", file="b.py", line=5, severity="high", message="created fine")),
     ]
 
-    post_success(pr, findings)
+    post_success(pr, verified)
 
     assert [c.path for c in pr.created_review_comments] == ["b.py"]
     assert stale_inline.deleted is True
@@ -183,10 +212,10 @@ def test_one_failing_inline_comment_does_not_block_the_rest():
 
 def test_partial_result_names_the_unreviewed_files_in_the_summary():
     pr = FakePullRequest()
-    findings = [Finding(category="bug", file="a.py", line=2, severity="high", message="zero div")]
+    verified = [_confirmed(Finding(category="bug", file="a.py", line=2, severity="high", message="zero div"))]
     failed_files = [FileFailure(filename="b.py", error="Foundry agent call failed: timeout")]
 
-    post_success(pr, findings, failed_files=failed_files)
+    post_success(pr, verified, failed_files=failed_files)
 
     summary = pr.created_issue_comments[0].body
     assert "Found 1 issue(s)" in summary
