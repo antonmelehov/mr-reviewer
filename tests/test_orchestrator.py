@@ -3,7 +3,8 @@ import json
 import src.orchestrator as orchestrator_module
 from src.diff_review import Finding
 from src.orchestrator import run_review
-from src.skeptic import VerifiedFinding
+from src.pr_memory import ContinuityVerdict, TrackedFinding
+from src.skeptic import VerificationResult, VerifiedFinding
 from src.trigger import FilePatch
 from tests.fakes import NeverCalledRepository
 
@@ -49,6 +50,10 @@ def _file(filename):
     return FilePatch(filename=filename, patch="@@ -1 +1 @@\n-old\n+new")
 
 
+def _finding(filename="a.py", category="bug", line=1, severity="high", message="x"):
+    return Finding(category=category, file=filename, line=line, severity=severity, message=message)
+
+
 def _confirmed(finding, confidence="high"):
     return VerifiedFinding(finding=finding, confirmed=True, confidence=confidence, reasoning="ok")
 
@@ -61,11 +66,16 @@ def _unverified(finding):
     return VerifiedFinding(finding=finding, confirmed=None, confidence=None, reasoning=None)
 
 
-def _patch_post_functions(monkeypatch):
-    posted = {"verified": None, "failed_files": None, "error_message": None}
+def _tracked(id="t1", filename="a.py", category="bug"):
+    return TrackedFinding(id=id, file=filename, category=category, severity="high", message="old", line=1, confidence="high")
 
-    def fake_post_success(pr, verified, failed_files=None):
-        posted["verified"] = verified
+
+def _patch_post_functions(monkeypatch):
+    posted = {"tracked": None, "unverified": None, "failed_files": None, "error_message": None}
+
+    def fake_post_success(pr, tracked, unverified, failed_files=None):
+        posted["tracked"] = tracked
+        posted["unverified"] = unverified
         posted["failed_files"] = failed_files
 
     def fake_post_failure(pr, error_message):
@@ -76,30 +86,39 @@ def _patch_post_functions(monkeypatch):
     return posted
 
 
-def _patch_verify_findings(monkeypatch, result):
-    """Stubs verify_findings (tested on its own in test_skeptic.py) so orchestrator tests focus
-    purely on sequencing/policy: did it get called with the right findings, and does orchestrator
-    correctly drop disproved / keep unverified verdicts."""
+def _patch_prior_state(monkeypatch, prior):
+    monkeypatch.setattr(orchestrator_module, "get_prior_state", lambda pr: prior)
+
+
+def _patch_review_and_remember(monkeypatch, result):
+    """Stubs review_and_remember (tested on its own in test_skeptic.py) so orchestrator tests
+    focus purely on sequencing/policy. `merge_findings` itself is NOT stubbed - it's pure and
+    already covered standalone in test_pr_memory.py, so letting it run for real here also checks
+    the actual wiring between orchestrator and it."""
     received = {}
 
-    def fake_verify_findings(skeptic_client, findings, repo, ref):
+    def fake_review_and_remember(skeptic_client, new_findings, prior_findings, repo, ref):
         received["skeptic_client"] = skeptic_client
-        received["findings"] = findings
+        received["new_findings"] = new_findings
+        received["prior_findings"] = prior_findings
         received["repo"] = repo
         received["ref"] = ref
         return result
 
-    monkeypatch.setattr(orchestrator_module, "verify_findings", fake_verify_findings)
+    monkeypatch.setattr(orchestrator_module, "review_and_remember", fake_review_and_remember)
     return received
 
 
-def test_run_review_posts_confirmed_findings_on_success(monkeypatch):
+def test_run_review_posts_tracked_findings_on_success(monkeypatch):
     posted = _patch_post_functions(monkeypatch)
+    _patch_prior_state(monkeypatch, [])
     review_client = FakeOpenAIClient(
         {"a.py": [{"findings": [{"category": "bug", "file": "a.py", "line": 1, "severity": "high", "message": "x"}]}]}
     )
-    finding = Finding(category="bug", file="a.py", line=1, severity="high", message="x")
-    verify_calls = _patch_verify_findings(monkeypatch, [_confirmed(finding)])
+    finding = _finding()
+    review_calls = _patch_review_and_remember(
+        monkeypatch, VerificationResult(new_verdicts=[_confirmed(finding)], continuity_verdicts=[])
+    )
 
     run_review(
         pr=FakePullRequest(),
@@ -110,19 +129,26 @@ def test_run_review_posts_confirmed_findings_on_success(monkeypatch):
     )
 
     assert posted["error_message"] is None
-    assert posted["verified"] == [_confirmed(finding)]
+    assert posted["unverified"] == []
     assert posted["failed_files"] == []
-    assert verify_calls["findings"] == [finding]
-    assert verify_calls["skeptic_client"] == "skeptic-client"
+    assert len(posted["tracked"]) == 1
+    assert posted["tracked"][0].file == "a.py"
+    assert posted["tracked"][0].category == "bug"
+    assert review_calls["new_findings"] == [finding]
+    assert review_calls["prior_findings"] == []
+    assert review_calls["skeptic_client"] == "skeptic-client"
 
 
 def test_run_review_drops_disproved_findings_before_posting(monkeypatch):
     posted = _patch_post_functions(monkeypatch)
+    _patch_prior_state(monkeypatch, [])
     review_client = FakeOpenAIClient(
         {"a.py": [{"findings": [{"category": "bug", "file": "a.py", "line": 1, "severity": "high", "message": "x"}]}]}
     )
-    finding = Finding(category="bug", file="a.py", line=1, severity="high", message="x")
-    _patch_verify_findings(monkeypatch, [_disproved(finding)])
+    finding = _finding()
+    _patch_review_and_remember(
+        monkeypatch, VerificationResult(new_verdicts=[_disproved(finding)], continuity_verdicts=[])
+    )
 
     run_review(
         pr=FakePullRequest(),
@@ -133,16 +159,20 @@ def test_run_review_drops_disproved_findings_before_posting(monkeypatch):
     )
 
     assert posted["error_message"] is None
-    assert posted["verified"] == []
+    assert posted["tracked"] == []
+    assert posted["unverified"] == []
 
 
-def test_run_review_keeps_unverified_findings(monkeypatch):
+def test_run_review_puts_unverified_new_findings_in_unverified_not_tracked(monkeypatch):
     posted = _patch_post_functions(monkeypatch)
+    _patch_prior_state(monkeypatch, [])
     review_client = FakeOpenAIClient(
         {"a.py": [{"findings": [{"category": "bug", "file": "a.py", "line": 1, "severity": "high", "message": "x"}]}]}
     )
-    finding = Finding(category="bug", file="a.py", line=1, severity="high", message="x")
-    _patch_verify_findings(monkeypatch, [_unverified(finding)])
+    finding = _finding()
+    _patch_review_and_remember(
+        monkeypatch, VerificationResult(new_verdicts=[_unverified(finding)], continuity_verdicts=[])
+    )
 
     run_review(
         pr=FakePullRequest(),
@@ -153,19 +183,66 @@ def test_run_review_keeps_unverified_findings(monkeypatch):
     )
 
     assert posted["error_message"] is None
-    assert posted["verified"] == [_unverified(finding)]
+    assert posted["tracked"] == []
+    assert posted["unverified"] == [finding]
+
+
+def test_run_review_filters_prior_state_to_currently_touched_files(monkeypatch):
+    posted = _patch_post_functions(monkeypatch)
+    touched_prior = _tracked(id="t-touched", filename="a.py")
+    untouched_prior = _tracked(id="t-gone", filename="z.py")
+    _patch_prior_state(monkeypatch, [touched_prior, untouched_prior])
+    review_client = FakeOpenAIClient({"a.py": [{"findings": []}]})
+    review_calls = _patch_review_and_remember(
+        monkeypatch, VerificationResult(new_verdicts=[], continuity_verdicts=[])
+    )
+
+    run_review(
+        pr=FakePullRequest(),
+        review_client=review_client,
+        skeptic_client="skeptic-client",
+        files=[_file("a.py")],
+        repo=NeverCalledRepository(),
+    )
+
+    assert posted["error_message"] is None
+    assert review_calls["prior_findings"] == [touched_prior]
+
+
+def test_run_review_carries_forward_a_continuing_tracked_finding(monkeypatch):
+    posted = _patch_post_functions(monkeypatch)
+    prior = _tracked(id="t1")
+    _patch_prior_state(monkeypatch, [prior])
+    review_client = FakeOpenAIClient({"a.py": [{"findings": []}]})
+    continuity = ContinuityVerdict(persisted=prior, still_present=True, confidence="medium", line=3, reasoning="still here")
+    _patch_review_and_remember(monkeypatch, VerificationResult(new_verdicts=[], continuity_verdicts=[continuity]))
+
+    run_review(
+        pr=FakePullRequest(),
+        review_client=review_client,
+        skeptic_client="skeptic-client",
+        files=[_file("a.py")],
+        repo=NeverCalledRepository(),
+    )
+
+    assert posted["error_message"] is None
+    assert len(posted["tracked"]) == 1
+    assert posted["tracked"][0].id == "t1"
+    assert posted["tracked"][0].line == 3
+    assert posted["tracked"][0].confidence == "medium"
 
 
 def test_run_review_posts_partial_result_when_some_files_fail(monkeypatch):
     posted = _patch_post_functions(monkeypatch)
+    _patch_prior_state(monkeypatch, [])
     review_client = FakeOpenAIClient(
         {
             "a.py": [{"findings": [{"category": "bug", "file": "a.py", "line": 1, "severity": "high", "message": "x"}]}],
             "b.py": [TimeoutError("boom")],
         }
     )
-    finding = Finding(category="bug", file="a.py", line=1, severity="high", message="x")
-    _patch_verify_findings(monkeypatch, [_confirmed(finding)])
+    finding = _finding()
+    _patch_review_and_remember(monkeypatch, VerificationResult(new_verdicts=[_confirmed(finding)], continuity_verdicts=[]))
 
     run_review(
         pr=FakePullRequest(),
@@ -176,14 +253,16 @@ def test_run_review_posts_partial_result_when_some_files_fail(monkeypatch):
     )
 
     assert posted["error_message"] is None
-    assert posted["verified"] == [_confirmed(finding)]
+    assert len(posted["tracked"]) == 1
     assert [f.filename for f in posted["failed_files"]] == ["b.py"]
 
 
 def test_run_review_posts_error_message_when_all_files_fail(monkeypatch):
     posted = _patch_post_functions(monkeypatch)
+    prior_state_calls = []
+    monkeypatch.setattr(orchestrator_module, "get_prior_state", lambda pr: prior_state_calls.append(pr) or [])
+    review_calls = _patch_review_and_remember(monkeypatch, VerificationResult(new_verdicts=[], continuity_verdicts=[]))
     review_client = FakeOpenAIClient({"a.py": [TimeoutError("boom")]})
-    verify_calls = _patch_verify_findings(monkeypatch, [])
 
     run_review(
         pr=FakePullRequest(),
@@ -193,15 +272,17 @@ def test_run_review_posts_error_message_when_all_files_fail(monkeypatch):
         repo=NeverCalledRepository(),
     )
 
-    assert posted["verified"] is None
+    assert posted["tracked"] is None
     assert posted["error_message"] is not None
-    assert verify_calls == {}
+    assert prior_state_calls == []
+    assert review_calls == {}
 
 
 def test_run_review_clean_diff_no_findings(monkeypatch):
     posted = _patch_post_functions(monkeypatch)
+    _patch_prior_state(monkeypatch, [])
     review_client = FakeOpenAIClient({"a.py": [{"findings": []}]})
-    _patch_verify_findings(monkeypatch, [])
+    _patch_review_and_remember(monkeypatch, VerificationResult(new_verdicts=[], continuity_verdicts=[]))
 
     run_review(
         pr=FakePullRequest(),
@@ -212,13 +293,16 @@ def test_run_review_clean_diff_no_findings(monkeypatch):
     )
 
     assert posted["error_message"] is None
-    assert posted["verified"] == []
+    assert posted["tracked"] == []
+    assert posted["unverified"] == []
     assert posted["failed_files"] == []
 
 
 def test_run_review_with_no_files_posts_an_empty_success(monkeypatch):
     posted = _patch_post_functions(monkeypatch)
-    verify_calls = _patch_verify_findings(monkeypatch, [])
+    prior_state_calls = []
+    monkeypatch.setattr(orchestrator_module, "get_prior_state", lambda pr: prior_state_calls.append(pr) or [])
+    review_calls = _patch_review_and_remember(monkeypatch, VerificationResult(new_verdicts=[], continuity_verdicts=[]))
 
     run_review(
         pr=FakePullRequest(),
@@ -229,6 +313,8 @@ def test_run_review_with_no_files_posts_an_empty_success(monkeypatch):
     )
 
     assert posted["error_message"] is None
-    assert posted["verified"] == []
+    assert posted["tracked"] == []
+    assert posted["unverified"] == []
     assert posted["failed_files"] == []
-    assert verify_calls == {}
+    assert prior_state_calls == []
+    assert review_calls == {}

@@ -1,8 +1,8 @@
 from github import GithubException
 
-from src.comment_posting import post_failure, post_success
+from src.comment_posting import get_prior_state, post_failure, post_success
 from src.diff_review import FileFailure, Finding
-from src.skeptic import VerifiedFinding
+from src.pr_memory import TrackedFinding, encode_state
 
 
 class FakeUser:
@@ -31,7 +31,12 @@ class FakeReviewComment:
         self.line = line
         self.body = body
         self.user = FakeUser(user_login)
+        self.edited_with = None
         self.deleted = False
+
+    def edit(self, body):
+        self.body = body
+        self.edited_with = body
 
     def delete(self):
         self.deleted = True
@@ -71,22 +76,24 @@ class FakePullRequest:
         return comment
 
 
-def _confirmed(finding, confidence="high"):
-    return VerifiedFinding(finding=finding, confirmed=True, confidence=confidence, reasoning="checked")
+def _tracked(id="t1", filename="a.py", category="bug", severity="high", message="msg", line=1, confidence="high"):
+    return TrackedFinding(
+        id=id, file=filename, category=category, severity=severity, message=message, line=line, confidence=confidence
+    )
 
 
-def _unverified(finding):
-    return VerifiedFinding(finding=finding, confirmed=None, confidence=None, reasoning=None)
+def _inline_marker(category, finding_id):
+    return f"<!-- mr-reviewer:inline:{category}:{finding_id} -->"
 
 
 def test_first_run_creates_summary_and_inline_for_high_confidence_only():
     pr = FakePullRequest()
-    verified = [
-        _confirmed(Finding(category="bug", file="a.py", line=2, severity="high", message="zero div")),
-        _confirmed(Finding(category="style", file="a.py", line=5, severity="low", message="naming"), confidence="low"),
+    tracked = [
+        _tracked(id="t1", category="bug", line=2, confidence="high", message="zero div"),
+        _tracked(id="t2", category="style", line=5, confidence="low", message="naming"),
     ]
 
-    post_success(pr, verified)
+    post_success(pr, tracked, unverified=[])
 
     assert len(pr.created_issue_comments) == 1
     assert "<!-- mr-reviewer:summary -->" in pr.created_issue_comments[0].body
@@ -98,18 +105,18 @@ def test_first_run_creates_summary_and_inline_for_high_confidence_only():
 
 def test_high_confidence_finding_without_line_gets_no_inline_comment():
     pr = FakePullRequest()
-    verified = [_confirmed(Finding(category="missing_test", file="a.py", line=None, severity="high", message="no tests"))]
+    tracked = [_tracked(id="t1", category="missing_test", line=None, confidence="high", message="no tests")]
 
-    post_success(pr, verified)
+    post_success(pr, tracked, unverified=[])
 
     assert pr.created_review_comments == []
 
 
 def test_unverified_finding_is_summary_only_never_inline():
     pr = FakePullRequest()
-    verified = [_unverified(Finding(category="bug", file="a.py", line=2, severity="high", message="zero div"))]
+    unverified = [Finding(category="bug", file="a.py", line=2, severity="high", message="zero div")]
 
-    post_success(pr, verified)
+    post_success(pr, tracked=[], unverified=unverified)
 
     assert "Found 1 issue(s)" in pr.created_issue_comments[0].body
     assert pr.created_review_comments == []
@@ -117,9 +124,9 @@ def test_unverified_finding_is_summary_only_never_inline():
 
 def test_confirmed_but_low_confidence_finding_is_summary_only():
     pr = FakePullRequest()
-    verified = [_confirmed(Finding(category="bug", file="a.py", line=2, severity="high", message="zero div"), confidence="medium")]
+    tracked = [_tracked(id="t1", confidence="medium", message="zero div")]
 
-    post_success(pr, verified)
+    post_success(pr, tracked, unverified=[])
 
     assert "Found 1 issue(s)" in pr.created_issue_comments[0].body
     assert pr.created_review_comments == []
@@ -127,25 +134,59 @@ def test_confirmed_but_low_confidence_finding_is_summary_only():
 
 def test_repush_unchanged_findings_updates_summary_and_does_not_duplicate_inline():
     existing_summary = FakeIssueComment("old summary\n\n<!-- mr-reviewer:summary -->")
-    existing_inline = FakeReviewComment("a.py", 2, "zero div\n\n<!-- mr-reviewer:inline:bug -->")
+    body = f"zero div\n\n{_inline_marker('bug', 't1')}"
+    existing_inline = FakeReviewComment("a.py", 2, body)
     pr = FakePullRequest(issue_comments=[existing_summary], review_comments=[existing_inline])
 
-    verified = [_confirmed(Finding(category="bug", file="a.py", line=2, severity="high", message="zero div"))]
+    tracked = [_tracked(id="t1", line=2, message="zero div")]
 
-    post_success(pr, verified)
+    post_success(pr, tracked, unverified=[])
 
     assert pr.created_issue_comments == []
     assert existing_summary.edited_with is not None
 
     assert pr.created_review_comments == []
     assert existing_inline.deleted is False
+    assert existing_inline.edited_with is None
+
+
+def test_continuing_finding_at_unchanged_line_updates_body_in_place():
+    old_body = f"old wording\n\n{_inline_marker('bug', 't1')}"
+    existing_inline = FakeReviewComment("a.py", 2, old_body)
+    pr = FakePullRequest(review_comments=[existing_inline])
+
+    tracked = [_tracked(id="t1", line=2, message="new wording")]
+
+    post_success(pr, tracked, unverified=[])
+
+    assert pr.created_review_comments == []
+    assert existing_inline.deleted is False
+    assert existing_inline.edited_with is not None
+    assert "new wording" in existing_inline.body
+
+
+def test_continuing_finding_with_shifted_line_deletes_old_and_creates_new_with_same_id():
+    old_body = f"zero div\n\n{_inline_marker('bug', 't1')}"
+    existing_inline = FakeReviewComment("a.py", 2, old_body)
+    pr = FakePullRequest(review_comments=[existing_inline])
+
+    tracked = [_tracked(id="t1", line=10, message="zero div")]
+
+    post_success(pr, tracked, unverified=[])
+
+    assert existing_inline.deleted is True
+    assert len(pr.created_review_comments) == 1
+    new_comment = pr.created_review_comments[0]
+    assert new_comment.line == 10
+    assert _inline_marker("bug", "t1") in new_comment.body
 
 
 def test_fixed_finding_deletes_stale_inline_comment():
-    stale_inline = FakeReviewComment("a.py", 2, "zero div\n\n<!-- mr-reviewer:inline:bug -->")
+    body = f"zero div\n\n{_inline_marker('bug', 't1')}"
+    stale_inline = FakeReviewComment("a.py", 2, body)
     pr = FakePullRequest(review_comments=[stale_inline])
 
-    post_success(pr, [])
+    post_success(pr, tracked=[], unverified=[])
 
     assert stale_inline.deleted is True
 
@@ -153,14 +194,15 @@ def test_fixed_finding_deletes_stale_inline_comment():
 def test_clean_diff_produces_no_issues_summary():
     pr = FakePullRequest()
 
-    post_success(pr, [])
+    post_success(pr, tracked=[], unverified=[])
 
     assert len(pr.created_issue_comments) == 1
     assert "No issues found" in pr.created_issue_comments[0].body
 
 
 def test_failure_produces_failure_summary_and_leaves_inline_untouched():
-    existing_inline = FakeReviewComment("a.py", 2, "zero div\n\n<!-- mr-reviewer:inline:bug -->")
+    body = f"zero div\n\n{_inline_marker('bug', 't1')}"
+    existing_inline = FakeReviewComment("a.py", 2, body)
     pr = FakePullRequest(review_comments=[existing_inline])
 
     post_failure(pr, "Foundry agent call failed: timeout")
@@ -172,11 +214,22 @@ def test_failure_produces_failure_summary_and_leaves_inline_untouched():
     assert pr.created_review_comments == []
 
 
+def test_failure_preserves_existing_tracked_state():
+    tracked = [_tracked(id="t1")]
+    existing_summary_body = f"### mr-reviewer\n\nFound 1 issue(s).\n\n<!-- mr-reviewer:summary -->\n{encode_state(tracked)}"
+    existing_summary = FakeIssueComment(existing_summary_body)
+    pr = FakePullRequest(issue_comments=[existing_summary])
+
+    post_failure(pr, "Foundry agent call failed: timeout")
+
+    assert get_prior_state(pr) == tracked
+
+
 def test_foreign_comment_without_marker_is_never_edited():
     foreign = FakeIssueComment("just a regular comment from a human")
     pr = FakePullRequest(issue_comments=[foreign])
 
-    post_success(pr, [])
+    post_success(pr, tracked=[], unverified=[])
 
     assert foreign.edited_with is None
     assert len(pr.created_issue_comments) == 1
@@ -188,23 +241,24 @@ def test_foreign_comment_containing_the_marker_is_never_edited():
     )
     pr = FakePullRequest(issue_comments=[foreign])
 
-    post_success(pr, [])
+    post_success(pr, tracked=[], unverified=[])
 
     assert foreign.edited_with is None
     assert len(pr.created_issue_comments) == 1
 
 
 def test_one_failing_inline_comment_does_not_block_the_rest():
-    stale_inline = FakeReviewComment("c.py", 9, "old finding\n\n<!-- mr-reviewer:inline:style -->")
+    body = f"old finding\n\n{_inline_marker('style', 'tstale')}"
+    stale_inline = FakeReviewComment("c.py", 9, body)
     pr = FakePullRequest(review_comments=[stale_inline])
     pr.failing_paths = {"a.py"}
 
-    verified = [
-        _confirmed(Finding(category="bug", file="a.py", line=2, severity="high", message="rejected by GitHub")),
-        _confirmed(Finding(category="security", file="b.py", line=5, severity="high", message="created fine")),
+    tracked = [
+        _tracked(id="t-a", filename="a.py", category="bug", line=2, message="rejected by GitHub"),
+        _tracked(id="t-b", filename="b.py", category="security", line=5, message="created fine"),
     ]
 
-    post_success(pr, verified)
+    post_success(pr, tracked, unverified=[])
 
     assert [c.path for c in pr.created_review_comments] == ["b.py"]
     assert stale_inline.deleted is True
@@ -212,10 +266,10 @@ def test_one_failing_inline_comment_does_not_block_the_rest():
 
 def test_partial_result_names_the_unreviewed_files_in_the_summary():
     pr = FakePullRequest()
-    verified = [_confirmed(Finding(category="bug", file="a.py", line=2, severity="high", message="zero div"))]
+    tracked = [_tracked(id="t1", message="zero div")]
     failed_files = [FileFailure(filename="b.py", error="Foundry agent call failed: timeout")]
 
-    post_success(pr, verified, failed_files=failed_files)
+    post_success(pr, tracked, unverified=[], failed_files=failed_files)
 
     summary = pr.created_issue_comments[0].body
     assert "Found 1 issue(s)" in summary
@@ -225,10 +279,41 @@ def test_partial_result_names_the_unreviewed_files_in_the_summary():
 
 def test_foreign_inline_comment_containing_the_marker_is_never_deleted():
     foreign_inline = FakeReviewComment(
-        "a.py", 2, "nice try <!-- mr-reviewer:inline:bug -->", user_login="some-human"
+        "a.py", 2, f"nice try {_inline_marker('bug', 't1')}", user_login="some-human"
     )
     pr = FakePullRequest(review_comments=[foreign_inline])
 
-    post_success(pr, [])
+    post_success(pr, tracked=[], unverified=[])
 
     assert foreign_inline.deleted is False
+
+
+def test_old_format_inline_comment_without_id_is_never_touched():
+    """Documents ADR-014's known migration limitation: a pre-migration inline comment (no id in
+    its marker) isn't recognized by the new id-based lookup at all, so it's orphaned rather than
+    adopted - never deleted, never updated, never confused with a current finding."""
+    old_format_body = "zero div\n\n<!-- mr-reviewer:inline:bug -->"
+    old_comment = FakeReviewComment("a.py", 2, old_format_body)
+    pr = FakePullRequest(review_comments=[old_comment])
+
+    tracked = [_tracked(id="t1", line=2, message="zero div")]
+
+    post_success(pr, tracked, unverified=[])
+
+    assert old_comment.deleted is False
+    assert old_comment.edited_with is None
+    assert len(pr.created_review_comments) == 1
+
+
+def test_get_prior_state_round_trips_through_the_summary_comment():
+    tracked = [_tracked(id="t1"), _tracked(id="t2", filename="b.py", category="style")]
+    body = f"### mr-reviewer\n\nFound 2 issue(s).\n\n<!-- mr-reviewer:summary -->\n{encode_state(tracked)}"
+    pr = FakePullRequest(issue_comments=[FakeIssueComment(body)])
+
+    assert get_prior_state(pr) == tracked
+
+
+def test_get_prior_state_returns_empty_list_when_no_summary_comment_exists():
+    pr = FakePullRequest()
+
+    assert get_prior_state(pr) == []
