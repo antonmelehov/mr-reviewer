@@ -25,6 +25,7 @@ class ReviewCommentLike(Protocol):
     body: str
     user: UserLike
 
+    def edit(self, body: str) -> None: ...
     def delete(self) -> None: ...
 
 

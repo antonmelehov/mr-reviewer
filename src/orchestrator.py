@@ -1,9 +1,10 @@
 import logging
 
-from src.comment_posting import post_failure, post_success
+from src.comment_posting import get_prior_state, post_failure, post_success
 from src.diff_review import OpenAIClientLike, review_files
 from src.github_types import PullRequestLike, RepositoryLike
-from src.skeptic import verify_findings
+from src.pr_memory import merge_findings
+from src.skeptic import review_and_remember
 from src.trigger import FilePatch
 
 logger = logging.getLogger(__name__)
@@ -17,7 +18,7 @@ def run_review(
     repo: RepositoryLike,
 ) -> None:
     if not files:
-        post_success(pr, verified=[], failed_files=[])
+        post_success(pr, tracked=[], unverified=[], failed_files=[])
         return
 
     result = review_files(review_client, files, repo, ref=pr.head.sha)
@@ -28,11 +29,16 @@ def run_review(
         post_failure(pr, failure_summary)
         return
 
-    verified = verify_findings(skeptic_client, result.findings, repo, ref=pr.head.sha)
+    touched_filenames = {file.filename for file in files}
+    prior_state = get_prior_state(pr)
+    prior_findings = [tracked for tracked in prior_state if tracked.file in touched_filenames]
+    dropped = len(prior_state) - len(prior_findings)
+    if dropped:
+        logger.info("dropping %d tracked finding(s) for file(s) no longer in this diff", dropped)
 
-    disproved = [vf for vf in verified if vf.confirmed is False]
-    survivors = [vf for vf in verified if vf.confirmed is not False]
-    if disproved:
-        logger.info("skeptic disproved %d finding(s), dropping them", len(disproved))
+    verification = review_and_remember(skeptic_client, result.findings, prior_findings, repo, ref=pr.head.sha)
 
-    post_success(pr, survivors, failed_files=result.failed_files)
+    unverified = [verdict.finding for verdict in verification.new_verdicts if verdict.confirmed is None]
+    tracked = merge_findings(verification.new_verdicts, verification.continuity_verdicts)
+
+    post_success(pr, tracked, unverified, failed_files=result.failed_files)
