@@ -1,7 +1,7 @@
 # ADR-003: Comment posting and deduplication
 
 ## Status
-Accepted
+Accepted — dedup mechanism superseded by [ADR-014](adr-014-finding-memory.md); the hybrid summary+inline decision itself still stands.
 
 ## Context
 The agent must post review feedback on the MR without re-posting or spamming on every push to the same branch.

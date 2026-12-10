@@ -2,19 +2,20 @@
 
 Capability: take the verified findings (or no-findings, or failure) result from [diff-review](diff-review.md) and [finding-verification](finding-verification.md), and post/update comments on the PR, without spamming duplicates on re-push.
 
-Context: [architecture.md](../../architecture.md) step 4, [ADR-003](../adrs/adr-003-comment-posting.md) (hybrid summary + inline, dedup via marker), [ADR-013](../adrs/adr-013-skeptic-verification.md) (confidence now comes from the skeptic, not severity).
+Context: [architecture.md](../../architecture.md) step 4, [ADR-003](../adrs/adr-003-comment-posting.md) (hybrid summary + inline, dedup via marker), [ADR-013](../adrs/adr-013-skeptic-verification.md) (confidence now comes from the skeptic, not severity), [ADR-014](../adrs/adr-014-finding-memory.md) (dedup is now by persisted id, not a re-derived key; see [finding-memory](finding-memory.md) for how that id/state is produced).
 
 ## Requirements
 1. One summary comment is posted per PR, carrying an overview and severity/category counts, plus inline comments for high-confidence findings only (per [ADR-003](../adrs/adr-003-comment-posting.md)'s hybrid approach). "High-confidence" means [finding-verification.md](finding-verification.md) returned `confirmed: true` and `confidence: "high"` for that finding — **not** the finding's own `severity` ([ADR-013](../adrs/adr-013-skeptic-verification.md) separates these two concepts; severity still drives the summary's "by severity" breakdown, confidence alone drives inline-eligibility).
 2. The summary comment is located via a hidden marker and updated in place (not recreated) on every subsequent push to the same PR.
-3. Inline comments from a prior run are tracked so that re-pushing with the same findings doesn't duplicate comments on lines already flagged, and findings that no longer apply (the issue was fixed) have their inline comment removed or resolved rather than left stale.
-4. A "no findings" result from diff-review produces an explicit "no issues found" summary comment — not silence. The developer should always get confirmation the bot ran.
-5. A failure result from diff-review (it couldn't complete the review) produces a summary comment stating the review failed to complete — not silence.
-6. A partial result from diff-review — some files' findings came back, but one or more files' calls failed ([ADR-011](../adrs/adr-011-fan-out-per-file.md)) — produces a summary comment that includes the successful findings' counts *and* explicitly names the file(s) that could not be reviewed. This is distinct from requirement 5 (total failure): the review did partially complete, and the comment says so plainly rather than presenting the result as if every touched file was covered.
-7. Comments are posted using the GitHub Actions-provided `GITHUB_TOKEN`, not a personal access token ([AGENTS.md](../../AGENTS.md) secrets rule).
-8. All of the bot's comments/reviews use a consistent identity and marker so this capability can reliably find its own prior comment, never mistaking another user's comment for its own.
-9. A finding the skeptic disproved never reaches this capability at all — it is dropped upstream (`src/orchestrator.py`, per [ADR-013](../adrs/adr-013-skeptic-verification.md)). This capability has no "dismissed" display for it; a disproved finding's absence is indistinguishable from it never having been raised.
-10. A finding the skeptic could not verify (its file's verification call failed outright, even after a repair attempt) is never promoted to inline, regardless of the finding's own severity — it is included in the summary's counts like any other surviving finding, but treated the same as a non-high-confidence finding for inline purposes.
+3. Inline comments from a prior run are tracked **by the persisted `id` [finding-memory.md](finding-memory.md) assigns each tracked finding** ([ADR-014](../adrs/adr-014-finding-memory.md)) — not by re-deriving a `(path, line, category)` key from GitHub's live comment list — so re-pushing with the same (or a reworded/line-shifted but still-continuing) finding doesn't duplicate comments, and a finding no longer tracked (resolved, disproved, or its file no longer in the diff) has its inline comment removed rather than left stale. A continuing finding at an unchanged line has its existing comment's body updated in place; one whose line shifted has its old comment deleted and a new one created carrying the same id.
+4. On every run, the current tracked-findings state is embedded as a hidden block in the summary comment, next to the summary marker, so the next run can read it back ([finding-memory.md](finding-memory.md) requirement 2).
+5. A "no findings" result from diff-review produces an explicit "no issues found" summary comment — not silence. The developer should always get confirmation the bot ran.
+6. A failure result from diff-review (it couldn't complete the review) produces a summary comment stating the review failed to complete — not silence.
+7. A partial result from diff-review — some files' findings came back, but one or more files' calls failed ([ADR-011](../adrs/adr-011-fan-out-per-file.md)) — produces a summary comment that includes the successful findings' counts *and* explicitly names the file(s) that could not be reviewed. This is distinct from requirement 6 (total failure): the review did partially complete, and the comment says so plainly rather than presenting the result as if every touched file was covered.
+8. Comments are posted using the GitHub Actions-provided `GITHUB_TOKEN`, not a personal access token ([AGENTS.md](../../AGENTS.md) secrets rule).
+9. All of the bot's comments/reviews use a consistent identity and marker so this capability can reliably find its own prior comment, never mistaking another user's comment for its own.
+10. A finding the skeptic disproved never reaches this capability at all — it is dropped upstream (`src/orchestrator.py`, per [ADR-013](../adrs/adr-013-skeptic-verification.md)). This capability has no "dismissed" display for it; a disproved finding's absence is indistinguishable from it never having been raised.
+11. A finding the skeptic could not verify (its file's verification call failed outright, even after a repair attempt) is never promoted to inline, regardless of the finding's own severity — it is included in the summary's counts like any other surviving finding, but treated the same as a non-high-confidence finding for inline purposes.
 
 ## Scenarios
 
@@ -32,6 +33,16 @@ Context: [architecture.md](../../architecture.md) step 4, [ADR-003](../adrs/adr-
 - Given an inline comment was posted for a finding on a specific line
 - When a later push fixes that issue and diff-review no longer reports it
 - Then comment-posting removes or resolves that inline comment rather than leaving it stale
+
+**Continuing finding at an unchanged line**
+- Given a tracked finding's inline comment already exists at a given line, and this run's state still tracks it at that same line
+- When comment-posting runs
+- Then the existing comment's body is updated in place (no delete, no duplicate)
+
+**Continuing finding whose line shifted**
+- Given a tracked finding's inline comment exists at line N, and this run's state tracks it (same id) at a different line M
+- When comment-posting runs
+- Then the comment at line N is deleted and a new one is created at line M, carrying the same id in its marker
 
 **Clean diff**
 - Given diff-review returns "no findings"
@@ -69,3 +80,6 @@ Context: [architecture.md](../../architecture.md) step 4, [ADR-003](../adrs/adr-
 - [x] The bot's own prior comment/review is reliably located via its marker/identity, never confused with another user's comment — observed directly (a real human comment was never touched across 4 live runs) and defended with regression tests for a marker-containing foreign comment
 - [x] A disproved finding never appears in the summary counts or as an inline comment
 - [x] An unverified finding appears in the summary counts but is never posted inline, regardless of severity
+- [x] A continuing finding at an unchanged line has its inline comment body updated in place via `edit()`, not deleted and recreated
+- [x] A continuing finding whose line shifted has its old-line comment deleted and a new one created at the current line, carrying the same id
+- [x] The current tracked-findings state round-trips through the summary comment's hidden block across runs
