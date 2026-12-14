@@ -20,6 +20,7 @@ class IssueCommentLike(Protocol):
 
 
 class ReviewCommentLike(Protocol):
+    id: int
     path: str
     line: int | None
     body: str
@@ -42,8 +43,9 @@ class PullRequestLike(Protocol):
     def create_issue_comment(self, body: str) -> IssueCommentLike: ...
     def get_review_comments(self) -> Iterable[ReviewCommentLike]: ...
     def create_review_comment(
-        self, body: str, commit: str, path: str, line: int | None = None
+        self, body: str, commit: str, path: str, line: int | None = None, in_reply_to: int | None = None
     ) -> ReviewCommentLike: ...
+    def get_review_comment(self, id: int) -> ReviewCommentLike: ...
 
 
 class ContentFileLike(Protocol):

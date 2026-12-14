@@ -42,8 +42,22 @@ def post_success(
     failed_files: list[FileFailure] | None = None,
 ) -> None:
     _upsert_summary_comment(pr, _build_success_summary(tracked, unverified, failed_files or []))
-    _reconcile_inline_comments(pr, tracked)
+    reconcile_inline_comments(pr, tracked)
     logger.info("comment-posting complete")
+
+
+def update_tracked_state(pr: PullRequestLike, tracked: list[TrackedFinding]) -> None:
+    """Patches just the hidden state block in the summary comment in place, leaving the rest of
+    its rendered body (counts, prose) untouched. Used by conversational-reply (ADR-015) after a
+    dismissal, where recomputing the full summary would need `unverified` data that isn't
+    persisted and would be a lossy guess; the next regular review run re-renders it properly."""
+    comment = _find_summary_comment(pr)
+    if comment is None:
+        return
+    new_body = pr_memory.STATE_RE.sub(pr_memory.encode_state(tracked), comment.body, count=1)
+    if new_body != comment.body:
+        comment.edit(new_body)
+        logger.info("patched tracked-findings state block")
 
 
 def post_failure(pr: PullRequestLike, error_message: str) -> None:
@@ -98,8 +112,10 @@ def _upsert_summary_comment(pr: PullRequestLike, body: str) -> None:
     logger.info("created new summary comment")
 
 
-def _reconcile_inline_comments(pr: PullRequestLike, tracked: list[TrackedFinding]) -> None:
-    desired = {t.id: t for t in tracked if t.confidence == HIGH_CONFIDENCE and t.line is not None}
+def reconcile_inline_comments(pr: PullRequestLike, tracked: list[TrackedFinding]) -> None:
+    desired = {
+        t.id: t for t in tracked if t.confidence == HIGH_CONFIDENCE and t.line is not None and not t.dismissed
+    }
 
     existing_by_id: dict[str, ReviewCommentLike] = {}
     for comment in pr.get_review_comments():

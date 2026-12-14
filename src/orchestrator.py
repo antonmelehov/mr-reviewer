@@ -31,14 +31,19 @@ def run_review(
 
     touched_filenames = {file.filename for file in files}
     prior_state = get_prior_state(pr)
-    prior_findings = [tracked for tracked in prior_state if tracked.file in touched_filenames]
-    dropped = len(prior_state) - len(prior_findings)
+    prior_in_diff = [tracked for tracked in prior_state if tracked.file in touched_filenames]
+    dropped = len(prior_state) - len(prior_in_diff)
     if dropped:
         logger.info("dropping %d tracked finding(s) for file(s) no longer in this diff", dropped)
 
-    verification = review_and_remember(skeptic_client, result.findings, prior_findings, repo, ref=pr.head.sha)
+    dismissed_findings = [tracked for tracked in prior_in_diff if tracked.dismissed]
+    prior_findings = [tracked for tracked in prior_in_diff if not tracked.dismissed]
+
+    verification = review_and_remember(
+        skeptic_client, result.findings, prior_findings, repo, ref=pr.head.sha, dismissed_findings=dismissed_findings
+    )
 
     unverified = [verdict.finding for verdict in verification.new_verdicts if verdict.confirmed is None]
-    tracked = merge_findings(verification.new_verdicts, verification.continuity_verdicts)
+    tracked = merge_findings(verification.new_verdicts, verification.continuity_verdicts, dismissed_findings)
 
     post_success(pr, tracked, unverified, failed_files=result.failed_files)

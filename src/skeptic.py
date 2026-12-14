@@ -52,6 +52,7 @@ def review_and_remember(
     prior_findings: list[TrackedFinding],
     repo: RepositoryLike,
     ref: str,
+    dismissed_findings: list[TrackedFinding] | None = None,
     executor: Executor | None = None,
 ) -> VerificationResult:
     if not new_findings and not prior_findings:
@@ -64,6 +65,10 @@ def review_and_remember(
     prior_by_file: dict[str, list[TrackedFinding]] = {}
     for tracked in prior_findings:
         prior_by_file.setdefault(tracked.file, []).append(tracked)
+
+    dismissed_by_file: dict[str, list[TrackedFinding]] = {}
+    for tracked in dismissed_findings or []:
+        dismissed_by_file.setdefault(tracked.file, []).append(tracked)
 
     files = list(dict.fromkeys([*new_by_file, *prior_by_file]))
     logger.info(
@@ -84,6 +89,7 @@ def review_and_remember(
                 filename,
                 new_by_file.get(filename, []),
                 prior_by_file.get(filename, []),
+                dismissed_by_file.get(filename, []),
                 repo,
                 ref,
             )
@@ -134,13 +140,16 @@ def _verify_one_file(
     filename: str,
     new_findings: list[Finding],
     prior_findings: list[TrackedFinding],
+    dismissed_findings: list[TrackedFinding],
     repo: RepositoryLike,
     ref: str,
 ) -> tuple[list[VerifiedFinding], list[ContinuityVerdict]]:
     try:
         full_content = get_file_content(repo, filename, ref)
         repo_files = list_repo_files(repo, ref)
-        user_input = _build_skeptic_prompt(filename, full_content, new_findings, prior_findings, repo_files)
+        user_input = _build_skeptic_prompt(
+            filename, full_content, new_findings, prior_findings, dismissed_findings, repo_files
+        )
         expected_ids = {tracked.id for tracked in prior_findings}
 
         def get_response(agent_input: str):
@@ -183,11 +192,65 @@ def _verify_one_file(
     return new_verdicts, continuity_verdicts
 
 
+def answer_question(
+    skeptic_client: OpenAIClientLike,
+    finding: TrackedFinding,
+    question: str,
+    repo: RepositoryLike,
+    ref: str,
+) -> str | None:
+    """Answers a developer's free-form reply to one of the bot's own reported findings. A
+    one-shot call, independent of review_and_remember's per-push fan-out - this is triggered
+    directly from a reply, not from a regular review run. Returns None (never raises) on
+    failure, so the caller can fall back to the finding's own stored reasoning."""
+    try:
+        full_content = get_file_content(repo, finding.file, ref)
+        user_input = _build_question_prompt(finding, full_content, question)
+
+        def get_response(agent_input: str):
+            return foundry_agent.call_agent(skeptic_client, agent_input)
+
+        return foundry_agent.call_with_repair(
+            get_response, user_input, parse=_parse_reply_response, label=finding.id
+        )
+    except (RepoToolError, AgentCallError) as exc:
+        logger.error("could not answer developer question about finding %s: %s", finding.id, exc)
+        return None
+
+
+def _build_question_prompt(finding: TrackedFinding, full_content: str, question: str) -> str:
+    return "\n\n".join(
+        [
+            f"File: {finding.file}",
+            f"Finding being discussed: {json.dumps({'category': finding.category, 'severity': finding.severity, 'message': finding.message, 'line': finding.line, 'original_reasoning': finding.reasoning})}",
+            f"Full file content:\n{full_content}",
+            f"Developer's reply to this finding:\n{question}",
+        ]
+    )
+
+
+def _parse_reply_response(output_text: str) -> str:
+    try:
+        payload = json.loads(output_text)
+    except json.JSONDecodeError as exc:
+        raise AgentCallError(f"reply response was not valid JSON: {exc}") from exc
+
+    if not isinstance(payload, dict) or "reply" not in payload:
+        raise AgentCallError("reply response missing 'reply' key")
+
+    reply = payload["reply"]
+    if not isinstance(reply, str) or not reply:
+        raise AgentCallError(f"'reply' must be a non-empty string, got: {reply!r}")
+
+    return reply
+
+
 def _build_skeptic_prompt(
     filename: str,
     full_content: str,
     new_findings: list[Finding],
     prior_findings: list[TrackedFinding],
+    dismissed_findings: list[TrackedFinding],
     repo_files: list[str],
 ) -> str:
     sections = [f"File: {filename}", "", f"Full file content:\n{full_content}"]
@@ -212,6 +275,16 @@ def _build_skeptic_prompt(
             for t in prior_findings
         ]
         sections.append(f"Previously-reported findings to re-check:\n{json.dumps(tagged_prior)}")
+
+    if dismissed_findings:
+        tagged_dismissed = [
+            {"category": t.category, "message": t.message}
+            for t in dismissed_findings
+        ]
+        sections.append(
+            f"Findings a human has already dismissed as false positives for this file "
+            f"(do not confirm a new candidate that is the same underlying issue):\n{json.dumps(tagged_dismissed)}"
+        )
 
     sections.append(f"Repo file listing:\n{json.dumps(repo_files)}")
     return "\n\n".join(sections)

@@ -26,6 +26,8 @@ class TrackedFinding:
     message: str
     line: int | None
     confidence: str
+    reasoning: str | None = None
+    dismissed: bool = False
 
 
 @dataclass
@@ -76,6 +78,14 @@ def _parse_tracked_finding(raw: object) -> TrackedFinding:
     if line is not None and (isinstance(line, bool) or not isinstance(line, int)):
         raise ValueError(f"'line' must be an integer or null, got: {line!r}")
 
+    reasoning = raw.get("reasoning")
+    if reasoning is not None and not isinstance(reasoning, str):
+        raise ValueError(f"'reasoning' must be a string or null, got: {reasoning!r}")
+
+    dismissed = raw.get("dismissed", False)
+    if not isinstance(dismissed, bool):
+        raise ValueError(f"'dismissed' must be a boolean, got: {dismissed!r}")
+
     return TrackedFinding(
         id=raw["id"],
         file=raw["file"],
@@ -84,6 +94,8 @@ def _parse_tracked_finding(raw: object) -> TrackedFinding:
         message=raw["message"],
         line=line,
         confidence=raw["confidence"],
+        reasoning=reasoning,
+        dismissed=dismissed,
     )
 
 
@@ -98,6 +110,8 @@ def encode_state(tracked: list[TrackedFinding]) -> str:
                 "message": finding.message,
                 "line": finding.line,
                 "confidence": finding.confidence,
+                "reasoning": finding.reasoning,
+                "dismissed": finding.dismissed,
             }
             for finding in tracked
         ]
@@ -110,6 +124,7 @@ def encode_state(tracked: list[TrackedFinding]) -> str:
 def merge_findings(
     new_verdicts: list["VerifiedFinding"],
     continuity_verdicts: list[ContinuityVerdict],
+    dismissed: list[TrackedFinding] | None = None,
 ) -> list[TrackedFinding]:
     """Reconciles prior persisted state (embedded in continuity_verdicts' `.persisted`) against
     this run's fresh evidence.
@@ -119,11 +134,13 @@ def merge_findings(
       finding forward completely unchanged (conservative: never lose track on a transient
       failure).
     - A continuity verdict with still_present is True carries the prior finding's id forward,
-      updating its line/confidence (and message, kept as-is since the agent isn't asked to
-      reword it) from the verdict.
+      updating its line/confidence/reasoning (and message, kept as-is since the agent isn't
+      asked to reword it) from the verdict.
     - A newly-confirmed candidate is assigned a fresh id, UNLESS a continuing finding already
       occupies its (file, category) this run, in which case it's treated as a redundant
       rediscovery of the same issue and dropped (ADR-014's collision dedup rule).
+    - `dismissed` findings (ADR-015) are passed through unchanged, forever — they are never
+      continuity-checked and never dropped by this function.
     """
     continuing: list[TrackedFinding] = []
     for verdict in continuity_verdicts:
@@ -141,6 +158,7 @@ def merge_findings(
                 message=verdict.persisted.message,
                 line=verdict.line,
                 confidence=verdict.confidence,
+                reasoning=verdict.reasoning,
             )
         )
 
@@ -167,7 +185,8 @@ def merge_findings(
                 message=verdict.finding.message,
                 line=verdict.finding.line,
                 confidence=verdict.confidence,
+                reasoning=verdict.reasoning,
             )
         )
 
-    return continuing + fresh
+    return continuing + fresh + (dismissed or [])
