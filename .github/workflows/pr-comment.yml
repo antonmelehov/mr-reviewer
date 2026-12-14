@@ -1,0 +1,29 @@
+name: PR comment reply
+
+on:
+  pull_request_review_comment:
+    types: [created]
+
+concurrency:
+  group: mr-reviewer-reply-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+permissions:
+  id-token: write
+  contents: read
+  pull-requests: write
+
+jobs:
+  reply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./
+        with:
+          azure-client-id: ${{ vars.AZURE_CLIENT_ID }}
+          azure-tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          azure-subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          foundry-project-endpoint: ${{ vars.FOUNDRY_PROJECT_ENDPOINT }}
+          foundry-agent-name: ${{ vars.FOUNDRY_AGENT_NAME }}
+          foundry-skeptic-agent-name: ${{ vars.FOUNDRY_SKEPTIC_AGENT_NAME }}

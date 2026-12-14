@@ -48,6 +48,7 @@ runs:
         subscription-id: ${{ inputs.azure-subscription-id }}
 
     - name: Run mr-reviewer
+      if: github.event_name == 'pull_request'
       shell: bash
       working-directory: ${{ github.action_path }}
       env:
@@ -56,3 +57,13 @@ runs:
         FOUNDRY_AGENT_NAME: ${{ inputs.foundry-agent-name }}
         FOUNDRY_SKEPTIC_AGENT_NAME: ${{ inputs.foundry-skeptic-agent-name }}
       run: python -m src.main
+
+    - name: Run mr-reviewer (reply)
+      if: github.event_name == 'pull_request_review_comment'
+      shell: bash
+      working-directory: ${{ github.action_path }}
+      env:
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        FOUNDRY_PROJECT_ENDPOINT: ${{ inputs.foundry-project-endpoint }}
+        FOUNDRY_SKEPTIC_AGENT_NAME: ${{ inputs.foundry-skeptic-agent-name }}
+      run: python -m src.reply_main
