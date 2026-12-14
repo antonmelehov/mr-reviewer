@@ -66,8 +66,11 @@ def _unverified(finding):
     return VerifiedFinding(finding=finding, confirmed=None, confidence=None, reasoning=None)
 
 
-def _tracked(id="t1", filename="a.py", category="bug"):
-    return TrackedFinding(id=id, file=filename, category=category, severity="high", message="old", line=1, confidence="high")
+def _tracked(id="t1", filename="a.py", category="bug", dismissed=False):
+    return TrackedFinding(
+        id=id, file=filename, category=category, severity="high", message="old", line=1, confidence="high",
+        dismissed=dismissed,
+    )
 
 
 def _patch_post_functions(monkeypatch):
@@ -97,12 +100,13 @@ def _patch_review_and_remember(monkeypatch, result):
     the actual wiring between orchestrator and it."""
     received = {}
 
-    def fake_review_and_remember(skeptic_client, new_findings, prior_findings, repo, ref):
+    def fake_review_and_remember(skeptic_client, new_findings, prior_findings, repo, ref, dismissed_findings=None):
         received["skeptic_client"] = skeptic_client
         received["new_findings"] = new_findings
         received["prior_findings"] = prior_findings
         received["repo"] = repo
         received["ref"] = ref
+        received["dismissed_findings"] = dismissed_findings
         return result
 
     monkeypatch.setattr(orchestrator_module, "review_and_remember", fake_review_and_remember)
@@ -207,6 +211,30 @@ def test_run_review_filters_prior_state_to_currently_touched_files(monkeypatch):
 
     assert posted["error_message"] is None
     assert review_calls["prior_findings"] == [touched_prior]
+
+
+def test_run_review_splits_dismissed_findings_from_active_prior_findings(monkeypatch):
+    posted = _patch_post_functions(monkeypatch)
+    active_prior = _tracked(id="t-active", filename="a.py")
+    dismissed_prior = _tracked(id="t-dismissed", filename="a.py", dismissed=True)
+    _patch_prior_state(monkeypatch, [active_prior, dismissed_prior])
+    review_client = FakeOpenAIClient({"a.py": [{"findings": []}]})
+    review_calls = _patch_review_and_remember(
+        monkeypatch, VerificationResult(new_verdicts=[], continuity_verdicts=[])
+    )
+
+    run_review(
+        pr=FakePullRequest(),
+        review_client=review_client,
+        skeptic_client="skeptic-client",
+        files=[_file("a.py")],
+        repo=NeverCalledRepository(),
+    )
+
+    assert posted["error_message"] is None
+    assert review_calls["prior_findings"] == [active_prior]
+    assert review_calls["dismissed_findings"] == [dismissed_prior]
+    assert posted["tracked"] == [dismissed_prior]
 
 
 def test_run_review_carries_forward_a_continuing_tracked_finding(monkeypatch):

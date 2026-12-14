@@ -4,7 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from src.diff_review import Finding
 from src.pr_memory import ContinuityVerdict, TrackedFinding
-from src.skeptic import VerifiedFinding, review_and_remember
+from src.skeptic import VerifiedFinding, answer_question, review_and_remember
 from tests.fakes import FakeContentFile, FakeRepository
 
 
@@ -48,9 +48,10 @@ def _finding(filename="a.py", category="bug", line=1, severity="high", message="
     return Finding(category=category, file=filename, line=line, severity=severity, message=message)
 
 
-def _tracked(id="t1", filename="a.py", category="bug", line=1, severity="high", message="old", confidence="high"):
+def _tracked(id="t1", filename="a.py", category="bug", line=1, severity="high", message="old", confidence="high", reasoning=None):
     return TrackedFinding(
-        id=id, file=filename, category=category, severity=severity, message=message, line=line, confidence=confidence
+        id=id, file=filename, category=category, severity=severity, message=message, line=line, confidence=confidence,
+        reasoning=reasoning,
     )
 
 
@@ -347,3 +348,90 @@ def test_review_with_nothing_at_all_makes_no_calls():
     assert result.new_verdicts == []
     assert result.continuity_verdicts == []
     assert client.responses.inputs == []
+
+
+# --- dismissed findings (conversational-reply suppression context, ADR-015) ---
+
+
+def test_review_prompt_includes_dismissed_findings_for_a_file():
+    finding = _finding(filename="a.py", message="candidate issue")
+    dismissed = _tracked(id="t-fp", filename="a.py", message="already dismissed as false positive")
+    client = FakeOpenAIClient(
+        {"a.py": [_payload(verdicts=[{"index": 0, "confirmed": False, "confidence": None, "reasoning": "matches a dismissed finding"}])]}
+    )
+    repo = FakeRepository(contents={"a.py": FakeContentFile(b"content")}, tree=["a.py"])
+
+    result = _review(client, new_findings=[finding], repo=repo, dismissed_findings=[dismissed])
+
+    assert "already dismissed as false positive" in client.responses.inputs[0]
+    assert result.new_verdicts == [VerifiedFinding(finding=finding, confirmed=False, confidence=None, reasoning="matches a dismissed finding")]
+
+
+def test_dismissed_findings_alone_trigger_no_call_without_new_or_prior():
+    dismissed = _tracked(id="t-fp", filename="a.py")
+    client = FakeOpenAIClient({})
+    repo = FakeRepository()
+
+    result = _review(client, repo=repo, dismissed_findings=[dismissed])
+
+    assert client.responses.inputs == []
+    assert result.new_verdicts == []
+    assert result.continuity_verdicts == []
+
+
+# --- answer_question (conversational-reply question path, ADR-015) ---
+
+
+def test_answer_question_returns_the_composed_reply():
+    finding = _tracked(id="t1", message="possible null deref", reasoning="x can be None here")
+    client = FakeOpenAIClient({"a.py": [{"reply": "Yes, x is None whenever the config is missing, so this is real."}]})
+    repo = FakeRepository(contents={"a.py": FakeContentFile(b"full content")}, tree=["a.py"])
+
+    result = answer_question(client, finding, "is this actually a bug?", repo, ref="headsha")
+
+    assert result == "Yes, x is None whenever the config is missing, so this is real."
+    assert "is this actually a bug?" in client.responses.inputs[0]
+    assert "possible null deref" in client.responses.inputs[0]
+    assert "x can be None here" in client.responses.inputs[0]
+    assert "full content" in client.responses.inputs[0]
+
+
+def test_answer_question_repairs_malformed_response():
+    finding = _tracked(id="t1")
+    client = FakeOpenAIClient({"a.py": ["not json", {"reply": "here's the real answer"}]})
+    repo = FakeRepository(contents={"a.py": FakeContentFile(b"content")}, tree=["a.py"])
+
+    result = answer_question(client, finding, "why?", repo, ref="headsha")
+
+    assert result == "here's the real answer"
+    assert len(client.responses.inputs) == 2
+
+
+def test_answer_question_returns_none_on_agent_failure():
+    finding = _tracked(id="t1")
+    client = FakeOpenAIClient({"a.py": [TimeoutError("boom")]})
+    repo = FakeRepository(contents={"a.py": FakeContentFile(b"content")}, tree=["a.py"])
+
+    result = answer_question(client, finding, "why?", repo, ref="headsha")
+
+    assert result is None
+
+
+def test_answer_question_returns_none_on_repo_failure():
+    finding = _tracked(id="t1")
+    client = FakeOpenAIClient({"a.py": []})
+    repo = FakeRepository(missing_paths={"a.py"})
+
+    result = answer_question(client, finding, "why?", repo, ref="headsha")
+
+    assert result is None
+
+
+def test_answer_question_returns_none_when_still_unparseable_after_repair():
+    finding = _tracked(id="t1")
+    client = FakeOpenAIClient({"a.py": ["not json", "still not json"]})
+    repo = FakeRepository(contents={"a.py": FakeContentFile(b"content")}, tree=["a.py"])
+
+    result = answer_question(client, finding, "why?", repo, ref="headsha")
+
+    assert result is None

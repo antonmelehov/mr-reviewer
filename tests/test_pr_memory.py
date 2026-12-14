@@ -9,9 +9,13 @@ from src.pr_memory import (
 from src.skeptic import VerifiedFinding
 
 
-def _tracked(id="t1", filename="a.py", category="bug", line=1, severity="high", message="msg", confidence="high"):
+def _tracked(
+    id="t1", filename="a.py", category="bug", line=1, severity="high", message="msg", confidence="high",
+    reasoning=None, dismissed=False,
+):
     return TrackedFinding(
-        id=id, file=filename, category=category, severity=severity, message=message, line=line, confidence=confidence
+        id=id, file=filename, category=category, severity=severity, message=message, line=line, confidence=confidence,
+        reasoning=reasoning, dismissed=dismissed,
     )
 
 
@@ -78,7 +82,12 @@ def test_merge_carries_forward_a_still_present_finding_with_updates():
 
     result = merge_findings([], [verdict])
 
-    assert result == [TrackedFinding(id="t1", file="a.py", category="bug", severity="high", message="msg", line=15, confidence="high")]
+    assert result == [
+        TrackedFinding(
+            id="t1", file="a.py", category="bug", severity="high", message="msg", line=15, confidence="high",
+            reasoning="still here",
+        )
+    ]
 
 
 def test_merge_carries_forward_unchanged_when_continuity_unknown():
@@ -132,3 +141,51 @@ def test_merge_keeps_a_new_finding_in_a_different_category_from_a_continuing_one
 
     assert len(result) == 2
     assert {f.category for f in result} == {"bug", "style"}
+
+
+def test_reasoning_and_dismissed_round_trip():
+    tracked = [_tracked(id="t1", reasoning="this is a real null deref", dismissed=True)]
+
+    body = f"<!-- mr-reviewer:summary -->\n{encode_state(tracked)}"
+    decoded = decode_state(body)
+
+    assert decoded == tracked
+    assert decoded[0].reasoning == "this is a real null deref"
+    assert decoded[0].dismissed is True
+
+
+def test_old_format_state_without_reasoning_or_dismissed_decodes_with_defaults():
+    import base64
+    import json
+
+    old_shape = {
+        "findings": [
+            {"id": "t1", "file": "a.py", "category": "bug", "severity": "high", "message": "msg", "line": 1, "confidence": "high"}
+        ]
+    }
+    b64 = base64.b64encode(json.dumps(old_shape).encode()).decode("ascii")
+
+    decoded = decode_state(f"<!-- mr-reviewer:state:{b64} -->")
+
+    assert decoded == [_tracked(id="t1")]
+    assert decoded[0].reasoning is None
+    assert decoded[0].dismissed is False
+
+
+def test_merge_assigns_fresh_id_and_carries_reasoning_for_a_new_confirmed_finding():
+    finding = Finding(category="bug", file="a.py", line=1, severity="high", message="new bug")
+    verdict = _verified(finding, reasoning="genuinely divides by zero")
+
+    result = merge_findings([verdict], [])
+
+    assert len(result) == 1
+    assert result[0].reasoning == "genuinely divides by zero"
+    assert result[0].dismissed is False
+
+
+def test_merge_passes_dismissed_findings_through_unchanged():
+    dismissed = _tracked(id="t-dismissed", dismissed=True, reasoning="human said false positive")
+
+    result = merge_findings([], [], dismissed=[dismissed])
+
+    assert result == [dismissed]

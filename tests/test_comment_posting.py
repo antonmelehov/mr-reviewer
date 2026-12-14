@@ -1,6 +1,11 @@
 from github import GithubException
 
-from src.comment_posting import get_prior_state, post_failure, post_success
+from src.comment_posting import (
+    get_prior_state,
+    post_failure,
+    post_success,
+    update_tracked_state,
+)
 from src.diff_review import FileFailure, Finding
 from src.pr_memory import TrackedFinding, encode_state
 
@@ -76,9 +81,13 @@ class FakePullRequest:
         return comment
 
 
-def _tracked(id="t1", filename="a.py", category="bug", severity="high", message="msg", line=1, confidence="high"):
+def _tracked(
+    id="t1", filename="a.py", category="bug", severity="high", message="msg", line=1, confidence="high",
+    dismissed=False,
+):
     return TrackedFinding(
-        id=id, file=filename, category=category, severity=severity, message=message, line=line, confidence=confidence
+        id=id, file=filename, category=category, severity=severity, message=message, line=line, confidence=confidence,
+        dismissed=dismissed,
     )
 
 
@@ -317,3 +326,46 @@ def test_get_prior_state_returns_empty_list_when_no_summary_comment_exists():
     pr = FakePullRequest()
 
     assert get_prior_state(pr) == []
+
+
+def test_dismissed_finding_is_never_posted_inline_even_if_high_confidence():
+    pr = FakePullRequest()
+    tracked = [_tracked(id="t1", line=2, confidence="high", dismissed=True)]
+
+    post_success(pr, tracked, unverified=[])
+
+    assert pr.created_review_comments == []
+
+
+def test_dismissed_finding_with_existing_inline_comment_gets_it_removed():
+    body = f"zero div\n\n{_inline_marker('bug', 't1')}"
+    existing_inline = FakeReviewComment("a.py", 2, body)
+    pr = FakePullRequest(review_comments=[existing_inline])
+    tracked = [_tracked(id="t1", line=2, confidence="high", dismissed=True)]
+
+    post_success(pr, tracked, unverified=[])
+
+    assert existing_inline.deleted is True
+    assert pr.created_review_comments == []
+
+
+def test_update_tracked_state_patches_only_the_state_block():
+    old_tracked = [_tracked(id="t1")]
+    body = f"### mr-reviewer\n\nFound 1 issue(s).\n\n<!-- mr-reviewer:summary -->\n{encode_state(old_tracked)}"
+    existing_summary = FakeIssueComment(body)
+    pr = FakePullRequest(issue_comments=[existing_summary])
+
+    new_tracked = [_tracked(id="t1", dismissed=True)]
+    update_tracked_state(pr, new_tracked)
+
+    assert existing_summary.edited_with is not None
+    assert "Found 1 issue(s)" in existing_summary.body
+    assert get_prior_state(pr) == new_tracked
+
+
+def test_update_tracked_state_is_a_no_op_when_no_summary_comment_exists():
+    pr = FakePullRequest()
+
+    update_tracked_state(pr, [_tracked(id="t1")])
+
+    assert pr.created_issue_comments == []
