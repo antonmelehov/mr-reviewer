@@ -1,3 +1,5 @@
+from github import GithubException
+
 import src.conversational as conversational_module
 from src.comment_posting import BOT_LOGIN
 from src.conversational import handle_reply
@@ -75,6 +77,12 @@ class FakePullRequest:
         raise AssertionError(f"no fake review comment with id {id}")
 
     def create_review_comment(self, body, commit, path, line=None, in_reply_to=None):
+        if in_reply_to is not None:
+            parent = next((c for c in self._review_comments if c.id == in_reply_to), None)
+            if parent is None or parent.deleted:
+                # Mirrors GitHub's real behavior: replying to an already-deleted comment is
+                # rejected (422 in_reply_to invalid) - this is what caught the real ordering bug.
+                raise GithubException(422, message={"message": "Validation Failed", "errors": [{"field": "in_reply_to"}]})
         comment = FakeReviewComment(path, line, body)
         self._review_comments.append(comment)
         self.created_review_comments.append(comment)

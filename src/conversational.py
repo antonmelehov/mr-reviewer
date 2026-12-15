@@ -83,8 +83,12 @@ def _handle_dismiss(
         _reply(pr, parent, "Only repository collaborators can dismiss a finding as a false positive.")
         return
 
+    # Reply while `parent` still exists - reconcile_inline_comments below deletes it (it's the
+    # finding's own now-undesired inline comment), and GitHub rejects in_reply_to pointing at an
+    # already-deleted comment (422 "in_reply_to invalid").
+    _reply(pr, parent, "Got it — marked as a false positive. I won't report this again.")
+
     finding.dismissed = True
     update_tracked_state(pr, tracked)
     reconcile_inline_comments(pr, tracked)
     logger.info("dismissed finding %s as a false positive", finding.id)
-    _reply(pr, parent, "Got it — marked as a false positive. I won't report this again.")
