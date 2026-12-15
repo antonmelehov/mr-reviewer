@@ -12,7 +12,14 @@ class User:
 
 def get_discount(user, cart_total):
     """Applies a user's discount to the cart total."""
+    if user.discount_rate is None:
+        return cart_total
     return cart_total * user.discount_rate
+
+
+def describe_user(user):
+    """Builds a short human-readable description of a user's config."""
+    return f"{user.name}: {len(user.config)} config keys set"
 
 
 def calculate_average(values):
