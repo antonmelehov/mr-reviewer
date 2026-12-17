@@ -1,6 +1,6 @@
 import logging
 
-from src.comment_posting import get_prior_state, post_failure, post_success
+from src.comment_posting import load_prior_state, post_failure, post_success
 from src.diff_review import OpenAIClientLike, review_files
 from src.github_types import PullRequestLike, RepositoryLike
 from src.pr_memory import merge_findings
@@ -17,8 +17,16 @@ def run_review(
     files: list[FilePatch],
     repo: RepositoryLike,
 ) -> None:
+    prior_state, state_readable = load_prior_state(pr)
+    if not state_readable:
+        logger.error("prior state could not be decoded; leaving the existing summary and inline comments in place")
+        return
+
     if not files:
-        post_success(pr, tracked=[], unverified=[], failed_files=[])
+        # Dismissals outlive the file. A lockfile-only push still has to keep them,
+        # or the next time that path returns the skeptic has no suppression context.
+        dismissed = [tracked for tracked in prior_state if tracked.dismissed]
+        post_success(pr, tracked=dismissed, unverified=[], failed_files=[])
         return
 
     result = review_files(review_client, files, repo, ref=pr.head.sha)
@@ -30,17 +38,22 @@ def run_review(
         return
 
     touched_filenames = {file.filename for file in files}
-    prior_state = get_prior_state(pr)
-    prior_in_diff = [tracked for tracked in prior_state if tracked.file in touched_filenames]
-    dropped = len(prior_state) - len(prior_in_diff)
+    dismissed_findings = [tracked for tracked in prior_state if tracked.dismissed]
+    active_prior = [tracked for tracked in prior_state if not tracked.dismissed]
+    prior_in_diff = [tracked for tracked in active_prior if tracked.file in touched_filenames]
+    dropped = len(active_prior) - len(prior_in_diff)
     if dropped:
         logger.info("dropping %d tracked finding(s) for file(s) no longer in this diff", dropped)
 
-    dismissed_findings = [tracked for tracked in prior_in_diff if tracked.dismissed]
-    prior_findings = [tracked for tracked in prior_in_diff if not tracked.dismissed]
+    dismissed_for_skeptic = [tracked for tracked in dismissed_findings if tracked.file in touched_filenames]
 
     verification = review_and_remember(
-        skeptic_client, result.findings, prior_findings, repo, ref=pr.head.sha, dismissed_findings=dismissed_findings
+        skeptic_client,
+        result.findings,
+        prior_in_diff,
+        repo,
+        ref=pr.head.sha,
+        dismissed_findings=dismissed_for_skeptic,
     )
 
     unverified = [verdict.finding for verdict in verification.new_verdicts if verdict.confirmed is None]
