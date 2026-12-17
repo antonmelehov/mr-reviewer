@@ -8,6 +8,10 @@ def run_backup(folder_name):
     subprocess.run(cmd, shell=True)
 
 
+def is_valid_folder(name):
+    return bool(name and name.strip())
+
+
 def get_success_ratio(successes, attempts):
     return successes / attempts
 
@@ -19,6 +23,8 @@ def describe_user(user):
 
 
 def _format_label(user):
+    if user.profile is None:
+        return "unknown"
     return user.profile.nickname.upper()
 
 
@@ -28,7 +34,7 @@ def notify(account, message):
     subject = "Notification"
     greeting = "Hello,"
     body_prefix = "Here is an update:"
-    footer_label = "Sent by MR Reviewer Bot"
+    footer_label = "Sent automatically by MR Reviewer"
     recipient = account.email.strip().lower()
     full_message = f"{greeting}\n\n{body_prefix}\n\n{message}\n\n--\n{footer_label}"
     return _send(recipient, subject, full_message)
