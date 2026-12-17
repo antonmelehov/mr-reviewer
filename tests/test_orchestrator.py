@@ -89,8 +89,8 @@ def _patch_post_functions(monkeypatch):
     return posted
 
 
-def _patch_prior_state(monkeypatch, prior):
-    monkeypatch.setattr(orchestrator_module, "get_prior_state", lambda pr: prior)
+def _patch_prior_state(monkeypatch, prior, *, readable=True):
+    monkeypatch.setattr(orchestrator_module, "load_prior_state", lambda pr: (prior, readable))
 
 
 def _patch_review_and_remember(monkeypatch, result):
@@ -288,7 +288,9 @@ def test_run_review_posts_partial_result_when_some_files_fail(monkeypatch):
 def test_run_review_posts_error_message_when_all_files_fail(monkeypatch):
     posted = _patch_post_functions(monkeypatch)
     prior_state_calls = []
-    monkeypatch.setattr(orchestrator_module, "get_prior_state", lambda pr: prior_state_calls.append(pr) or [])
+    monkeypatch.setattr(
+        orchestrator_module, "load_prior_state", lambda pr: prior_state_calls.append(pr) or ([], True)
+    )
     review_calls = _patch_review_and_remember(monkeypatch, VerificationResult(new_verdicts=[], continuity_verdicts=[]))
     review_client = FakeOpenAIClient({"a.py": [TimeoutError("boom")]})
 
@@ -302,7 +304,7 @@ def test_run_review_posts_error_message_when_all_files_fail(monkeypatch):
 
     assert posted["tracked"] is None
     assert posted["error_message"] is not None
-    assert prior_state_calls == []
+    assert len(prior_state_calls) == 1
     assert review_calls == {}
 
 
@@ -329,7 +331,9 @@ def test_run_review_clean_diff_no_findings(monkeypatch):
 def test_run_review_with_no_files_posts_an_empty_success(monkeypatch):
     posted = _patch_post_functions(monkeypatch)
     prior_state_calls = []
-    monkeypatch.setattr(orchestrator_module, "get_prior_state", lambda pr: prior_state_calls.append(pr) or [])
+    monkeypatch.setattr(
+        orchestrator_module, "load_prior_state", lambda pr: prior_state_calls.append(pr) or ([], True)
+    )
     review_calls = _patch_review_and_remember(monkeypatch, VerificationResult(new_verdicts=[], continuity_verdicts=[]))
 
     run_review(
@@ -344,5 +348,66 @@ def test_run_review_with_no_files_posts_an_empty_success(monkeypatch):
     assert posted["tracked"] == []
     assert posted["unverified"] == []
     assert posted["failed_files"] == []
-    assert prior_state_calls == []
+    assert len(prior_state_calls) == 1
+    assert review_calls == {}
+
+
+def test_run_review_keeps_dismissed_finding_whose_file_left_the_diff(monkeypatch):
+    posted = _patch_post_functions(monkeypatch)
+    dismissed_gone = _tracked(id="t-gone", filename="z.py", dismissed=True)
+    active_gone = _tracked(id="t-active-gone", filename="z.py")
+    _patch_prior_state(monkeypatch, [dismissed_gone, active_gone])
+    review_client = FakeOpenAIClient({"a.py": [{"findings": []}]})
+    review_calls = _patch_review_and_remember(
+        monkeypatch, VerificationResult(new_verdicts=[], continuity_verdicts=[])
+    )
+
+    run_review(
+        pr=FakePullRequest(),
+        review_client=review_client,
+        skeptic_client="skeptic-client",
+        files=[_file("a.py")],
+        repo=NeverCalledRepository(),
+    )
+
+    assert review_calls["prior_findings"] == []
+    assert review_calls["dismissed_findings"] == []
+    assert posted["tracked"] == [dismissed_gone]
+
+
+def test_run_review_with_no_files_keeps_dismissed_findings(monkeypatch):
+    posted = _patch_post_functions(monkeypatch)
+    dismissed = _tracked(id="t-dismissed", filename="a.py", dismissed=True)
+    active = _tracked(id="t-active", filename="a.py")
+    _patch_prior_state(monkeypatch, [dismissed, active])
+    review_calls = _patch_review_and_remember(monkeypatch, VerificationResult(new_verdicts=[], continuity_verdicts=[]))
+
+    run_review(
+        pr=FakePullRequest(),
+        review_client=FakeOpenAIClient({}),
+        skeptic_client="skeptic-client",
+        files=[],
+        repo=NeverCalledRepository(),
+    )
+
+    assert posted["tracked"] == [dismissed]
+    assert posted["unverified"] == []
+    assert review_calls == {}
+
+
+def test_run_review_unreadable_prior_state_does_not_post_or_delete(monkeypatch):
+    posted = _patch_post_functions(monkeypatch)
+    _patch_prior_state(monkeypatch, [], readable=False)
+    review_calls = _patch_review_and_remember(monkeypatch, VerificationResult(new_verdicts=[], continuity_verdicts=[]))
+
+    run_review(
+        pr=FakePullRequest(),
+        review_client=FakeOpenAIClient({}),
+        skeptic_client="skeptic-client",
+        files=[_file("a.py")],
+        repo=NeverCalledRepository(),
+    )
+
+    assert posted["tracked"] is None
+    assert posted["error_message"] is None
     assert review_calls == {}

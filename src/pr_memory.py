@@ -14,7 +14,26 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 STATE_RE = re.compile(r"<!-- mr-reviewer:state:(?P<b64>[A-Za-z0-9+/=]+) -->")
+SUMMARY_MARKER = "<!-- mr-reviewer:summary -->"
+_CONTROL_MARKER_RE = re.compile(r"<!--\s*mr-reviewer:.*?-->", re.DOTALL)
 VALID_CONFIDENCES = {"high", "medium", "low"}
+
+
+def strip_control_markers(text: str) -> str:
+    return _CONTROL_MARKER_RE.sub("", text)
+
+
+def _state_search_start(summary_body: str) -> int:
+    marker_at = summary_body.find(SUMMARY_MARKER)
+    if marker_at == -1:
+        return 0
+    return marker_at + len(SUMMARY_MARKER)
+
+
+def replace_state_block(summary_body: str, replacement: str) -> str:
+    start = _state_search_start(summary_body)
+    head, tail = summary_body[:start], summary_body[start:]
+    return head + STATE_RE.sub(replacement, tail, count=1)
 
 
 @dataclass
@@ -39,18 +58,29 @@ class ContinuityVerdict:
     reasoning: str | None
 
 
-def decode_state(summary_body: str) -> list[TrackedFinding]:
-    match = STATE_RE.search(summary_body)
+def read_state(summary_body: str) -> tuple[list[TrackedFinding], bool]:
+    """Returns findings and whether the block was readable.
+
+    A missing block is readable and empty: there is no prior state. A block that
+    is present but cannot be parsed is not readable. Callers must not treat that
+    as a clean empty review.
+    """
+    match = STATE_RE.search(summary_body, _state_search_start(summary_body))
     if match is None:
-        return []
+        return [], True
 
     try:
         raw_json = base64.b64decode(match.group("b64"), validate=True).decode("utf-8")
         payload = json.loads(raw_json)
-        return [_parse_tracked_finding(raw) for raw in payload["findings"]]
+        return [_parse_tracked_finding(raw) for raw in payload["findings"]], True
     except Exception as exc:
-        logger.warning("could not decode prior state, treating as empty: %s", exc)
-        return []
+        logger.warning("could not decode prior state: %s", exc)
+        return [], False
+
+
+def decode_state(summary_body: str) -> list[TrackedFinding]:
+    findings, _readable = read_state(summary_body)
+    return findings
 
 
 def _parse_tracked_finding(raw: object) -> TrackedFinding:
@@ -91,7 +121,7 @@ def _parse_tracked_finding(raw: object) -> TrackedFinding:
         file=raw["file"],
         category=raw["category"],
         severity=raw["severity"],
-        message=raw["message"],
+        message=strip_control_markers(raw["message"]) if isinstance(raw["message"], str) else raw["message"],
         line=line,
         confidence=raw["confidence"],
         reasoning=reasoning,
