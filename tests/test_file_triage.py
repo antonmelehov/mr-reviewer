@@ -34,6 +34,19 @@ def test_triage_skips_generated_path():
     assert result.touched_files == ["src/app.py"]
 
 
+def test_triage_skips_pure_docs():
+    files = [
+        FilePatch(filename="README.md", patch="@@ -1 +1 @@\n-a\n+b"),
+        FilePatch(filename="docs/guide.md", patch="@@ -1 +1 @@\n-a\n+b"),
+        FilePatch(filename="docs/example.py", patch="@@ -1 +1 @@\n-a\n+b"),
+        FilePatch(filename="src/app.py", patch="@@ -1 +1 @@\n-old\n+new"),
+    ]
+
+    result = triage_files(files)
+
+    assert result.touched_files == ["src/app.py"]
+
+
 def test_triage_keeps_ordinary_code_file_unchanged():
     files = [FilePatch(filename="src/app.py", patch="@@ -1 +1 @@\n-old\n+new")]
 

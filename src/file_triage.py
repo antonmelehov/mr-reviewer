@@ -19,6 +19,8 @@ _LOCKFILE_NAMES = {
 }
 
 _GENERATED_PATH_RE = re.compile(r"(^|/)(dist|build|node_modules|vendor|\.venv|__pycache__)/")
+_DOCS_EXTENSIONS = {".md", ".rst", ".adoc"}
+_DOCS_PREFIX_RE = re.compile(r"(^|/)docs/")
 
 
 @dataclass
@@ -37,6 +39,9 @@ def _skip_reason(file: FilePatch) -> str | None:
         return "known lockfile"
     if _GENERATED_PATH_RE.search(file.filename):
         return "generated/vendored path"
+    lowered = file.filename.lower()
+    if lowered.endswith(tuple(_DOCS_EXTENSIONS)) or _DOCS_PREFIX_RE.search(file.filename):
+        return "pure docs"
     return None
 
 

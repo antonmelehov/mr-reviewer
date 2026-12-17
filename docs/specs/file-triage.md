@@ -7,7 +7,7 @@ Context: [ADR-010](../adrs/adr-010-file-triage.md) (file triage, heuristic-only,
 ## Requirements
 1. Triage runs on the per-file patch data (`files: list[FilePatch]`) produced by mr-trigger, before diff-review runs. It does not change what mr-trigger fetches.
 2. Each touched file is classified `skip` or `review` using a fixed, path/extension-based rule set — no model call is made to classify files ([ADR-010](../adrs/adr-010-file-triage.md)).
-3. The rule set skips, at minimum: known lockfiles (e.g. `package-lock.json`, `poetry.lock`, `Pipfile.lock`, `yarn.lock`), common generated/build output paths (e.g. `dist/`, `build/`, `node_modules/`), and any file with no patch content (binary files, per `trigger.py`'s existing `patch: None` case).
+3. The rule set skips, at minimum: known lockfiles (e.g. `package-lock.json`, `poetry.lock`, `Pipfile.lock`, `yarn.lock`), common generated/build output paths (e.g. `dist/`, `build/`, `node_modules/`), any file with no patch content (binary files, per `trigger.py`'s existing `patch: None` case), and pure docs: `.md`, `.rst`, `.adoc`, and anything under a `docs/` directory. A code file under `docs/` is skipped too — the rule is path-based, not "this file looks like prose."
 4. Files classified `skip` are removed from the kept-files list passed to diff-review. Files classified `review` are passed through unchanged, as individual per-file patches — diff-review consumes each file's patch independently ([ADR-011](../adrs/adr-011-fan-out-per-file.md)), not a single joined diff string.
 5. Every triage decision is logged: which files were skipped, and why (which rule matched).
 6. If every touched file in a PR is classified `skip`, diff-review still runs (with an empty file list) rather than being bypassed entirely — the PR still gets a "no findings"-style confirmation per [comment-posting.md](comment-posting.md) requirement 4.
@@ -29,6 +29,11 @@ Context: [ADR-010](../adrs/adr-010-file-triage.md) (file triage, heuristic-only,
 - Given a PR touches only `package-lock.json` and `yarn.lock`
 - When file-triage runs
 - Then both are dropped, and diff-review still runs with an empty touched-files list, producing a "no findings" result rather than no run at all
+
+**Docs file is skipped**
+- Given a PR touches `README.md` and `docs/guide.md` and `docs/example.py`
+- When file-triage runs
+- Then all three are classified `skip` with reason `pure docs`
 
 **Ordinary code file is untouched by triage**
 - Given a PR touches `src/app.py` with a normal code change
