@@ -1,7 +1,7 @@
 # ADR-009: Malformed agent response repair loop
 
 ## Status
-Accepted
+Accepted — one repair attempt, then failure, is unchanged. [ADR-013](adr-013-skeptic-verification.md) moved that helper into `src/foundry_agent.py`, shared by the proposer, the skeptic, and question answering. Sentences below that keep the repair inside `review_diff()` only are historical.
 
 ## Context
 [diff-review.md](../specs/diff-review.md) (requirement 5) says a Foundry agent call failure or timeout must produce an explicit failure for that run, never partial or fabricated findings. `src/diff_review.py` currently applies that same all-or-nothing rule to a case ADR-008 didn't anticipate: the agent call *succeeds*, but `_parse_findings`/`_parse_finding` reject the response — malformed JSON, a missing required field, an unrecognized `category`/`severity`, or a non-integer `line` (all covered by `tests/test_diff_review.py`). Today any of these raises `DiffReviewError` immediately and discards the entire review, even though the underlying model call worked and the rest of the response may have been fine.

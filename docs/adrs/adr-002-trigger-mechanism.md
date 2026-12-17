@@ -1,7 +1,7 @@
 # ADR-002: Trigger mechanism
 
 ## Status
-Accepted
+Accepted — the spec and the consumer sample also include `reopened`. This decision text says opened/synchronize.
 
 ## Context
 An MR event needs to reach the Foundry review agent. Depends on [ADR-001](adr-001-platform.md) (GitHub).

@@ -5,7 +5,7 @@ Capability: take the verified findings (or no-findings, or failure) result from 
 Context: [architecture.md](../../architecture.md) step 4, [ADR-003](../adrs/adr-003-comment-posting.md) (hybrid summary + inline, dedup via marker), [ADR-013](../adrs/adr-013-skeptic-verification.md) (confidence now comes from the skeptic, not severity), [ADR-014](../adrs/adr-014-finding-memory.md) (dedup is now by persisted id, not a re-derived key; see [finding-memory](finding-memory.md) for how that id/state is produced).
 
 ## Requirements
-1. One summary comment is posted per PR, carrying an overview and severity/category counts, plus inline comments for high-confidence findings only (per [ADR-003](../adrs/adr-003-comment-posting.md)'s hybrid approach). "High-confidence" means [finding-verification.md](finding-verification.md) returned `confirmed: true` and `confidence: "high"` for that finding — **not** the finding's own `severity` ([ADR-013](../adrs/adr-013-skeptic-verification.md) separates these two concepts; severity still drives the summary's "by severity" breakdown, confidence alone drives inline-eligibility). A finding with `dismissed: true` ([ADR-015](../adrs/adr-015-conversational-replies.md)) is never inline-eligible regardless of confidence.
+1. One summary comment is posted per PR, carrying an overview and severity/category counts, plus inline comments for high-confidence findings that have a line (per [ADR-003](../adrs/adr-003-comment-posting.md)'s hybrid approach). "High-confidence" means [finding-verification.md](finding-verification.md) returned `confirmed: true` and `confidence: "high"` for that finding — **not** the finding's own `severity` ([ADR-013](../adrs/adr-013-skeptic-verification.md) separates these two concepts; severity still drives the summary's "by severity" breakdown, confidence alone drives inline-eligibility). A finding with `dismissed: true` ([ADR-015](../adrs/adr-015-conversational-replies.md)) is never inline-eligible and is not included in the counts. Every other surviving finding is one file's message, listed in the summary under "Not posted inline" — there is no multi-file finding. A high-confidence finding with no line stays in that list because GitHub inline comments need a line.
 2. The summary comment is located via a hidden marker and updated in place (not recreated) on every subsequent push to the same PR.
 3. Inline comments from a prior run are tracked **by the persisted `id` [finding-memory.md](finding-memory.md) assigns each tracked finding** ([ADR-014](../adrs/adr-014-finding-memory.md)) — not by re-deriving a `(path, line, category)` key from GitHub's live comment list — so re-pushing with the same (or a reworded/line-shifted but still-continuing) finding doesn't duplicate comments, and a finding no longer tracked (resolved, disproved, or its file no longer in the diff) has its inline comment removed rather than left stale. A continuing finding at an unchanged line has its existing comment's body updated in place; one whose line shifted has its old comment deleted and a new one created carrying the same id.
 4. On every run, the current tracked-findings state is embedded as a hidden block in the summary comment, next to the summary marker, so the next run can read it back ([finding-memory.md](finding-memory.md) requirement 2).
@@ -31,8 +31,8 @@ Context: [architecture.md](../../architecture.md) step 4, [ADR-003](../adrs/adr-
 
 **Fixed finding on re-push**
 - Given an inline comment was posted for a finding on a specific line
-- When a later push fixes that issue and diff-review no longer reports it
-- Then comment-posting removes or resolves that inline comment rather than leaving it stale
+- When a later push resolves it — continuity says it is no longer present, or its file left the diff — 
+- Then comment-posting removes that inline comment rather than leaving it stale. The proposer omitting it on this run is not, by itself, enough.
 
 **Continuing finding at an unchanged line**
 - Given a tracked finding's inline comment already exists at a given line, and this run's state still tracks it at that same line
@@ -42,7 +42,7 @@ Context: [architecture.md](../../architecture.md) step 4, [ADR-003](../adrs/adr-
 **Continuing finding whose line shifted**
 - Given a tracked finding's inline comment exists at line N, and this run's state tracks it (same id) at a different line M
 - When comment-posting runs
-- Then the comment at line N is deleted and a new one is created at line M, carrying the same id in its marker
+- Then a new comment is created at line M, carrying the same id in its marker, and the comment at line N is deleted only after that create succeeds. If the create fails, the comment at line N is left in place.
 
 **Clean diff**
 - Given diff-review returns "no findings"

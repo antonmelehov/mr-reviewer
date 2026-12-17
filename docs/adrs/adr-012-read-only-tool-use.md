@@ -17,10 +17,10 @@ Each per-file review call ([ADR-011](adr-011-fan-out-per-file.md)) sees only tha
 
 ## Decision
 Add a client-side multi-turn tool loop to `_review_one_file`, with exactly two read-only tools, both resolved at the PR's head commit (never the base branch, never "current HEAD at call time" — consistent with how `mr-trigger`/ADR-011 already pin everything to the PR's head SHA):
-- `get_file_content(path)` — the full current content of one file.
+- `get_file_content(path)` — the full current content of the file under review. The client rejects any other path with a tool error, so the model cannot read a second file's body. `list_repo_files` still returns paths only.
 - `list_repo_files()` — every file path in the repo tree.
 
-No write tools. No general grep/search tool — no documented need for one yet; `list_repo_files` plus a handful of `get_file_content` calls covers both named problems.
+No write tools. No general grep/search tool — no documented need for one yet; `list_repo_files` plus `get_file_content` of the file under review covers both named problems.
 
 **Loop mechanics**: after each call, check `response.status` first — `failed`/`cancelled`/`incomplete` is a hard failure, handled the same way a transport error is today. Otherwise, scan `response.output` for `function_call` items: the Responses API marks a turn `"completed"` even when it contains a pending function call (unlike the Assistants API's `requires_action` status), so **presence of a `function_call` item, not `status` alone, is the correct "still going" signal**. For each one found, execute the matching tool and send back a `function_call_output` item (keyed by `call_id`) via `previous_response_id=response.id`. Once a response contains no `function_call` items, it's final — parse `output_text` as today. Cap at a fixed number of rounds per file (`MAX_TOOL_ROUNDS`); exceeding the cap raises `DiffReviewError`, which becomes a `FileFailure` through the exact partial-failure path [ADR-011](adr-011-fan-out-per-file.md) already built — no new failure mode, no "force a final answer without tools" fallback. A result produced after forcibly cutting off tool access mid-reasoning isn't trustworthy enough to report as a complete review for that file.
 
@@ -28,7 +28,7 @@ No write tools. No general grep/search tool — no documented need for one yet; 
 
 ## Consequences
 - [diff-review-agent-instructions.md](../specs/diff-review-agent-instructions.md)'s "Tools: none enabled" line is now false and must be updated in the same change, both in this checked-in copy and in the live Foundry portal config — same discipline the file's own header already requires.
-- [diff-review.md](../specs/diff-review.md) requirement 2 needs rewording to separate "visibility" (the agent may now read any file's current content and the full file list) from "scope of findings" (still only the diff's own changes get flagged — reading a file for context is not the same as reviewing it, and a pre-existing issue outside the diff is still never flagged).
+- [diff-review.md](../specs/diff-review.md) requirement 2 separates "visibility" (the agent may read the file under review, and the path list) from "scope of findings" (still only that file's own diff gets flagged — reading it for context is not the same as reviewing unchanged lines, and a pre-existing issue outside the diff is still never flagged).
 - A new `RepositoryLike` Protocol is added to `github_types.py` — nothing today gives a path from a `PullRequestLike` to its `Repository`. `main.py` already calls `github.get_repo(...)` before fetching the PR; this just keeps that reference and threads it through instead of discarding it.
 - More latency and more Foundry round-trips per file when tools are used — accepted, since it's bounded by `MAX_TOOL_ROUNDS` and only triggers when the agent itself decides it needs more context.
 - Tool execution errors (e.g. `get_file_content` on a path that doesn't exist) must be returned to the model as a tool result the agent can reason about, not raised as a Python exception that kills the whole file's review — only exhausting the round cap is a hard failure.

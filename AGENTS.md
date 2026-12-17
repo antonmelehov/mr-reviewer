@@ -17,10 +17,7 @@ No code gets written for a capability without a spec in `docs/specs/` describing
 - **Lint/format:** `ruff`.
 - **Packaging:** this repo is distributed as a composite GitHub Action — `action.yml` at the repo root wraps `src/` ([ADR-007](docs/adrs/adr-007-distribution-model.md)). This repo's own `.github/workflows/` covers two different things: this repo's CI (lint/test), and a self-referential workflow (`uses: ./`) that exercises the action against its own PRs.
 
-Nothing above is scaffolded yet — `src/` is empty until the first capability has a spec. When the first spec lands, create `requirements.txt` (or `pyproject.toml`) and `tests/` alongside the code that implements it, not before.
-
 ## Running and testing locally
-Once code exists:
 ```
 python -m venv .venv
 .venv\Scripts\activate       # or: source .venv/bin/activate on macOS/Linux
@@ -37,6 +34,6 @@ There's no local emulator for Azure AI Foundry Agent Service — you can't fully
 - If the direct-Anthropic-API fallback in ADR-005 is ever actually adopted, that's the point to introduce Key Vault — not before.
 
 ## Where to look first
-- [architecture.md](architecture.md) — the three-step flow and diagram.
+- [architecture.md](architecture.md) — the review flow and the reply flow.
 - [docs/adrs/](docs/adrs/) — why each architectural choice was made.
 - [docs/specs/](docs/specs/) — requirements + scenarios per capability, written before that capability's code.

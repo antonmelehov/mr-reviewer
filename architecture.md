@@ -51,7 +51,7 @@ sequenceDiagram
     GH->>GA: pull_request_review_comment event triggers workflow
     GA->>GH: Fetch the parent comment via in_reply_to_id, read its finding id and the PR's persisted state
     alt "false positive", authorized
-        GA->>GH: Mark the finding dismissed in state, delete its inline comment, reply with an ack
+        GA->>GH: Mark the finding dismissed in state, reply with an ack, then delete its inline comment
     else "false positive", unauthorized
         GA->>GH: Reply declining, no state change
     else any other reply
@@ -62,4 +62,4 @@ sequenceDiagram
 ```
 
 ## Out of scope for now
-Auto-merge/approve, full-repo context beyond the diff + touched files, per-user permissions, multi-platform support. See the MVP scope note in each relevant ADR for why.
+Auto-merge/approve, cross-file analysis, and multi-platform support. The proposer may read the file under review and list repo paths ([ADR-012](docs/adrs/adr-012-read-only-tool-use.md)). Dismissal is limited to `OWNER`, `MEMBER`, and `COLLABORATOR` ([ADR-015](docs/adrs/adr-015-conversational-replies.md)).

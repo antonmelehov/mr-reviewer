@@ -14,6 +14,7 @@ Context: [ADR-013](../adrs/adr-013-skeptic-verification.md) (skeptic verificatio
 7. This capability never drops a disproved finding itself — it reports every verdict it produces, including disproved ones. Dropping a disproved finding is a policy decision made by the caller, not this capability.
 8. Output preserves the original input findings' order, regardless of which file's call completed first.
 9. Every run is logged: how many findings per file were confirmed, disproved, or left unverified.
+10. A skeptic prompt is size-capped: the embedded file is at most `MAX_SKEPTIC_FILE_CHARS` (100,000 characters) and the path listing is at most `MAX_SKEPTIC_LISTING_PATHS` (2,000 paths). Over either cap, that file fails with an explicit size error and follows requirement 6 (new findings unverified, prior findings carried forward). The question-answering call uses the same file-size cap and fails into conversational-reply's stored-reasoning fallback. Foundry clients are constructed with `FOUNDRY_CLIENT_TIMEOUT_SECONDS` (600), which the installed OpenAI client constructor accepts. `responses.create` itself has no timeout argument.
 
 ## Scenarios
 

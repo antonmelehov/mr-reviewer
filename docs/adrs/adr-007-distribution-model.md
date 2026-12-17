@@ -1,7 +1,7 @@
 # ADR-007: Distribution model
 
 ## Status
-Accepted
+Accepted — `action.yml` uses `actions/setup-python` and `azure/login`. It does not check out the repo. A consequence below that lists `actions/checkout` is historical.
 
 ## Context
 The goal isn't just "this repo reviews its own PRs" — other repos should be able to adopt this reviewer without copy-pasting and maintaining their own fork of the logic.

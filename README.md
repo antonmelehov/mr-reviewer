@@ -6,10 +6,12 @@ An AI agent that automatically reviews GitHub pull requests and posts review com
 Early/MVP, in active development. This repo documents before it implements: specs exist before the code that implements them, and architectural choices get an ADR before they get built.
 
 ## How it works
-1. A PR is opened or updated on GitHub.
-2. A GitHub Actions workflow triggers, authenticates to Azure via OIDC, and fetches the diff.
-3. An Azure AI Foundry agent (`gpt-oss-120b`) reviews the diff against basic categories (bugs, security smells, missing tests/null-checks, style).
-4. The workflow posts the findings back on the PR — a summary comment plus inline comments on specific lines.
+1. A PR is opened, reopened, or updated on GitHub.
+2. A GitHub Actions workflow triggers, authenticates to Azure via OIDC, and fetches the full diff.
+3. A fixed heuristic skips lockfiles, generated paths, binaries, and pure docs.
+4. One Foundry agent (`gpt-oss-120b`) reviews each kept file (bugs, security smells, missing tests/null-checks, style). It may read that file and list repo paths. A second agent tries to disprove the findings and checks whether earlier findings are still present.
+5. The workflow posts one summary comment, updated in place, plus inline comments for high-confidence findings that have a line. Finding identity is stored in a hidden block on the summary.
+6. A reply on one of those inline comments is a second workflow, [`.github/workflows/pr-comment.yml`](.github/workflows/pr-comment.yml). An authorized reply whose whole text is `false positive` dismisses the finding. Any other reply is answered by the skeptic.
 
 Full flow and diagram: [architecture.md](architecture.md).
 
@@ -59,4 +61,4 @@ The Azure values come from the adopter's own OIDC app registration, federated cr
 ## MVP scope
 In scope: trigger on PR push, fetch the diff, review it against basic categories, post comments, log everything, no stored secrets (Azure auth via OIDC, GitHub auth via the Actions-provided token).
 
-Out of scope for now: auto-merge/approve, full-repo context beyond the diff and touched files, per-user permissions, multi-platform support.
+Out of scope for now: auto-merge/approve, cross-file analysis, and multi-platform support. In scope beyond the diff hunk: the full content of the file under review, a repo path listing, and collaborator-only dismissal (`OWNER`, `MEMBER`, `COLLABORATOR`).
