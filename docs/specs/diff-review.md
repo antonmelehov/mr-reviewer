@@ -6,7 +6,7 @@ Context: [architecture.md](../../architecture.md) step 3, [ADR-004](../adrs/adr-
 
 ## Requirements
 1. Each file's diff is reviewed against four categories: obvious bugs, security smells, missing tests/null-checks, style.
-2. **Visibility vs. scope of findings** ([ADR-012](../adrs/adr-012-read-only-tool-use.md)): the agent may use read-only tools to look beyond the diff hunk it was given — fetching a file's full current content, or listing the repo's file tree — to resolve ambiguity about what it's reviewing (e.g. whether a null check is genuinely missing, or handled outside the hunk; whether a test file exists under some naming convention). This is visibility, not scope: findings are still limited to the file's own diff — a pre-existing issue the agent happens to see while reading for context, outside what changed, is still never flagged. No tool gives the agent any other file's *diff* or content beyond the one being reviewed, and nothing instructs it to compare files against each other (cross-file duplication/reuse analysis is explicitly out of scope — see [ADR-012](../adrs/adr-012-read-only-tool-use.md)).
+2. **Visibility vs. scope of findings** ([ADR-012](../adrs/adr-012-read-only-tool-use.md)): the agent may use read-only tools to look beyond the diff hunk it was given — fetching a file's full current content, or listing the repo's file tree — to resolve ambiguity about what it's reviewing (e.g. whether a null check is genuinely missing, or handled outside the hunk; whether a test file exists under some naming convention). This is visibility, not scope: findings are still limited to the file's own diff — a pre-existing issue the agent happens to see while reading for context, outside what changed, is still never flagged. No tool gives the agent any other file's *diff* or content beyond the one being reviewed: `get_file_content` for any other path returns a tool error the model can read, and `list_repo_files` returns paths only. Nothing instructs the agent to compare files against each other (cross-file duplication/reuse analysis is explicitly out of scope — see [ADR-012](../adrs/adr-012-read-only-tool-use.md)).
 3. Review is performed by one Foundry call per kept file, run in parallel via a thread pool, rather than one call for the whole PR ([ADR-011](../adrs/adr-011-fan-out-per-file.md)) — addressing [ADR-008](../adrs/adr-008-primary-model-quota.md)'s documented quality degradation on multi-file requests. Each call targets the Azure AI Foundry agent configured with a catalog model ([ADR-004](../adrs/adr-004-agent-hosting.md); currently `gpt-oss-120b`, not Claude, due to subscription quota constraints — see [ADR-008](../adrs/adr-008-primary-model-quota.md)). No direct Anthropic API call happens here — that's the manual fallback runbook in [ADR-005](../adrs/adr-005-claude-access-path.md), not automatic code in this capability. The agent's instructions are checked into this repo as the authoritative copy — see [diff-review-agent-instructions.md](diff-review-agent-instructions.md) — since they otherwise only live in the Foundry portal and must stay in lockstep with `src/diff_review.py`'s parsing.
 4. Each finding includes: category, location (file, and line where applicable — not every finding is line-anchored, e.g. "missing tests for this change" may be file-level), a severity level, and a human-readable message. `severity` (`high`/`medium`/`low`) is the proposer's own impact assessment only — it is **not** a confidence signal. Confidence is a separate concept, independently produced by a second agent against each finding — see [finding-verification.md](finding-verification.md) and [ADR-013](../adrs/adr-013-skeptic-verification.md) — and that confidence, not severity, is what [comment-posting.md](comment-posting.md) uses to decide what goes inline vs. summary-only.
 5. If a single file's Foundry call fails or times out (including surviving its repair attempt per requirement 7), that file's failure never silently disappears and never produces fabricated findings for that file — it is recorded explicitly (requirement 8).
@@ -71,9 +71,14 @@ Context: [architecture.md](../../architecture.md) step 3, [ADR-004](../adrs/adr-
 - Then a tool-result error is sent back to the agent (not an exception that aborts the review), and the agent can still complete the review
 
 **Tool-call loop exceeds its round cap**
-- Given the agent keeps requesting tool calls past the fixed round cap for one file
+- Given the agent keeps requesting tool calls past `MAX_TOOL_ROUNDS` (4) for one file
 - When diff-review runs for that file
 - Then that file's review is treated as failed, following the same partial-failure contract as any other per-file failure — not forced to answer without further tool access
+
+**Final answer on the last tool round is kept**
+- Given the agent uses exactly 4 tool rounds and the follow-up response has no tool calls
+- When diff-review runs for that file
+- Then that response is parsed as the file's findings, not recorded as a round-cap failure
 
 ## Definition of Done
 - [x] A file with no issues returns an explicit no-findings result for that file without erroring
@@ -81,7 +86,7 @@ Context: [architecture.md](../../architecture.md) step 3, [ADR-004](../adrs/adr-
 - [x] Multiple kept files are reviewed via parallel per-file calls, and the merged result preserves the files' original order regardless of call-completion order — defended with a dedicated test using a real `ThreadPoolExecutor` and a barrier to prove calls overlap, plus an order-preservation test
 - [x] One file's call failing while others succeed produces a partial result: successful files' findings plus an explicit list of unreviewed file(s) — never silently dropped
 - [x] Every file's call failing produces a total failure for the run, matching pre-fan-out behavior
-- [x] A known pre-existing issue outside a file's own diff is not flagged — guaranteed structurally (each call only ever receives one file's patch, no repo access) and defended in code (out-of-scope findings are dropped, with a dedicated test)
+- [x] A known pre-existing issue outside a file's own diff is not flagged — each call receives one file's patch, `get_file_content` is limited to that file, and out-of-scope findings are dropped, with a dedicated test
 - [x] A malformed first response triggers exactly one repair call per file (original request + bad output + parse error), and valid findings from that repair response are returned
 - [x] A malformed repair response causes that file's call to be treated as failed, with no third call attempted
 - [x] Every run's input (files reviewed) and output (findings or per-file failure) is logged

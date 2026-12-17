@@ -88,7 +88,7 @@ def _review_one_file(
             openai_client,
             file.filename,
             agent_input,
-            execute_tool_call=lambda call: _execute_tool_call(call, repo, ref),
+            execute_tool_call=lambda call: _execute_tool_call(call, repo, ref, allowed_path=file.filename),
             max_rounds=MAX_TOOL_ROUNDS,
         )
 
@@ -100,10 +100,16 @@ def _review_one_file(
     return findings
 
 
-def _execute_tool_call(call: FunctionCall, repo: RepositoryLike, ref: str) -> dict:
+def _execute_tool_call(call: FunctionCall, repo: RepositoryLike, ref: str, allowed_path: str) -> dict:
     try:
         arguments = json.loads(call.arguments)
-        output = execute_tool(call.name, repo, ref, arguments)
+        if call.name == "get_file_content" and arguments.get("path") != allowed_path:
+            output = (
+                f"error: get_file_content is limited to the file under review ({allowed_path!r}); "
+                f"refusing {arguments.get('path')!r}"
+            )
+        else:
+            output = execute_tool(call.name, repo, ref, arguments)
     except RepoToolError as exc:
         output = f"error: {exc}"
     except (json.JSONDecodeError, KeyError) as exc:

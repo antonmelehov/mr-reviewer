@@ -308,7 +308,7 @@ def test_review_files_tool_call_error_is_reported_to_the_agent_not_raised():
         def get_git_tree(self, sha, recursive=False):
             raise AssertionError("not expected in this test")
 
-    tool_call = FakeFunctionCall("call-1", "get_file_content", {"path": "missing.py"})
+    tool_call = FakeFunctionCall("call-1", "get_file_content", {"path": "a.py"})
     final_payload = {"findings": []}
     client = FakeOpenAIClient(
         {"a.py": [FakeResponse(output=[tool_call], status="completed", id="resp-1")]},
@@ -322,6 +322,27 @@ def test_review_files_tool_call_error_is_reported_to_the_agent_not_raised():
     follow_up_input = client.responses.inputs[1]
     assert follow_up_input[0]["call_id"] == "call-1"
     assert "error" in follow_up_input[0]["output"]
+
+
+def test_review_files_get_file_content_rejects_a_path_other_than_the_file_under_review():
+    class ExplodingRepository:
+        def get_contents(self, path, ref):
+            raise AssertionError(f"should not fetch {path}")
+
+        def get_git_tree(self, sha, recursive=False):
+            raise AssertionError("not expected in this test")
+
+    tool_call = FakeFunctionCall("call-1", "get_file_content", {"path": "secrets.env"})
+    client = FakeOpenAIClient(
+        {"a.py": [FakeResponse(output=[tool_call], status="completed", id="resp-1")]},
+        follow_ups=[_findings_response({"findings": []})],
+    )
+
+    result = _review(client, [_file("a.py")], repo=ExplodingRepository())
+
+    assert result.failed_files == []
+    assert result.findings == []
+    assert "limited to the file under review" in client.responses.inputs[1][0]["output"]
 
 
 def test_review_files_exceeding_tool_round_cap_becomes_a_file_failure():
