@@ -7,6 +7,7 @@ from azure.identity import DefaultAzureCredential
 from github import Github
 
 from src.conversational import handle_reply
+from src.foundry_agent import FOUNDRY_CLIENT_TIMEOUT_SECONDS
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger(__name__)
@@ -29,7 +30,9 @@ def main() -> None:
 
     credential = DefaultAzureCredential()
     project_client = AIProjectClient(endpoint=foundry_endpoint, credential=credential, allow_preview=True)
-    skeptic_client = project_client.get_openai_client(agent_name=foundry_skeptic_agent_name)
+    skeptic_client = project_client.get_openai_client(
+        agent_name=foundry_skeptic_agent_name, timeout=FOUNDRY_CLIENT_TIMEOUT_SECONDS
+    )
 
     logger.info("PR #%d: handling reply to comment %s", pr.number, comment_event.get("in_reply_to_id"))
     handle_reply(pr, comment_event, skeptic_client, repo)

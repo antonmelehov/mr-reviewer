@@ -7,6 +7,7 @@ from azure.identity import DefaultAzureCredential
 from github import Github
 
 from src.file_triage import triage_files
+from src.foundry_agent import FOUNDRY_CLIENT_TIMEOUT_SECONDS
 from src.orchestrator import run_review
 from src.trigger import fetch_pr_diff
 
@@ -48,8 +49,12 @@ def main() -> None:
 
     credential = DefaultAzureCredential()
     project_client = AIProjectClient(endpoint=foundry_endpoint, credential=credential, allow_preview=True)
-    review_client = project_client.get_openai_client(agent_name=foundry_agent_name)
-    skeptic_client = project_client.get_openai_client(agent_name=foundry_skeptic_agent_name)
+    review_client = project_client.get_openai_client(
+        agent_name=foundry_agent_name, timeout=FOUNDRY_CLIENT_TIMEOUT_SECONDS
+    )
+    skeptic_client = project_client.get_openai_client(
+        agent_name=foundry_skeptic_agent_name, timeout=FOUNDRY_CLIENT_TIMEOUT_SECONDS
+    )
 
     run_review(pr, review_client, skeptic_client, triage_result.files, repo)
 

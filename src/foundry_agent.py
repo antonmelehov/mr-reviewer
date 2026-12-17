@@ -106,4 +106,15 @@ def run_tool_loop(
         tool_outputs = [execute_tool_call(call) for call in tool_calls]
         response = call_agent(openai_client, tool_outputs, previous_response_id=response.id)
 
+    # The follow-up from the last allowed tool round is a real response. Fail only
+    # when that response is still asking for tools.
+    if not _tool_calls_or_raise(response):
+        return response
+
     raise AgentCallError(f"exceeded {max_rounds} tool-call round(s) without a final response")
+
+
+def _tool_calls_or_raise(response: Response) -> list[FunctionCall]:
+    if response.status in HARD_FAILURE_STATUSES:
+        raise AgentCallError(f"Foundry agent response had status {response.status!r}")
+    return [item for item in response.output if item.type == "function_call"]

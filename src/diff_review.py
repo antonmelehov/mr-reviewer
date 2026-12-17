@@ -1,5 +1,6 @@
 import json
 import logging
+import re
 from concurrent.futures import Executor, ThreadPoolExecutor
 from dataclasses import dataclass
 
@@ -166,5 +167,9 @@ def _parse_finding(raw: object) -> Finding:
         file=raw["file"],
         line=line,
         severity=raw["severity"],
-        message=raw["message"],
+        message=(
+            re.sub(r"<!--\s*mr-reviewer:.*?-->", "", raw["message"], flags=re.DOTALL)
+            if isinstance(raw["message"], str)
+            else raw["message"]
+        ),
     )
