@@ -2,8 +2,8 @@ import logging
 
 from src.comment_posting import (
     BOT_LOGIN,
-    INLINE_MARKER_RE,
     get_prior_state,
+    last_inline_marker,
     reconcile_inline_comments,
     update_tracked_state,
 )
@@ -15,6 +15,7 @@ from src.skeptic import answer_question
 logger = logging.getLogger(__name__)
 
 AUTHORIZED_DISMISS_ASSOCIATIONS = {"OWNER", "MEMBER", "COLLABORATOR"}
+_DISMISS_PHRASE = "false positive"
 
 
 def handle_reply(
@@ -40,7 +41,7 @@ def handle_reply(
     if parent.user.login != BOT_LOGIN:
         return
 
-    match = INLINE_MARKER_RE.search(parent.body)
+    match = last_inline_marker(parent.body)
     if match is None:
         return
     finding_id = match.group(2)
@@ -52,10 +53,15 @@ def handle_reply(
         return
 
     body = comment_event.get("body") or ""
-    if "false positive" in body.lower():
+    if _is_dismiss_reply(body):
         _handle_dismiss(pr, comment_event, parent, tracked, finding)
     else:
         _handle_question(pr, skeptic_client, repo, parent, finding, body)
+
+
+def _is_dismiss_reply(body: str) -> bool:
+    """The whole reply, not a substring. "not a false positive" is a question."""
+    return body.strip().lower().rstrip(".!") == _DISMISS_PHRASE
 
 
 def _reply(pr: PullRequestLike, parent: ReviewCommentLike, text: str) -> None:
@@ -83,12 +89,13 @@ def _handle_dismiss(
         _reply(pr, parent, "Only repository collaborators can dismiss a finding as a false positive.")
         return
 
-    # Reply while `parent` still exists - reconcile_inline_comments below deletes it (it's the
-    # finding's own now-undesired inline comment), and GitHub rejects in_reply_to pointing at an
-    # already-deleted comment (422 "in_reply_to invalid").
-    _reply(pr, parent, "Got it — marked as a false positive. I won't report this again.")
-
     finding.dismissed = True
-    update_tracked_state(pr, tracked)
+    if not update_tracked_state(pr, tracked):
+        _reply(pr, parent, "I couldn't save this dismissal, so I'm leaving the comment in place.")
+        return
+
+    # Reply while `parent` still exists. reconcile_inline_comments deletes it, and GitHub
+    # rejects in_reply_to pointing at an already-deleted comment (422).
+    _reply(pr, parent, "Got it — marked as a false positive. I won't report this again.")
     reconcile_inline_comments(pr, tracked)
     logger.info("dismissed finding %s as a false positive", finding.id)

@@ -182,6 +182,39 @@ def test_question_path_never_called_for_a_dismissal(monkeypatch):
     assert "marked as a false positive" in pr.created_review_comments[0].body
 
 
+def test_negated_false_positive_is_a_question(monkeypatch):
+    pr, parent, summary, finding = _setup(_tracked(id="t1", line=2))
+    called = {}
+
+    def record(*a, **kw):
+        called["yes"] = True
+        return "still a real bug"
+
+    monkeypatch.setattr(conversational_module, "answer_question", record)
+
+    _handle(pr, _reply_event("this is not a false positive", parent.id, author_association="COLLABORATOR"))
+
+    assert called == {"yes": True}
+    assert parent.deleted is False
+    assert summary.edited_with is None
+
+
+def test_question_containing_false_positive_is_not_a_dismissal(monkeypatch):
+    pr, parent, summary, finding = _setup(_tracked(id="t1", line=2))
+    called = {}
+
+    def record(*a, **kw):
+        called["yes"] = True
+        return "reply with exactly that phrase to dismiss it"
+
+    monkeypatch.setattr(conversational_module, "answer_question", record)
+
+    _handle(pr, _reply_event("is this a false positive?", parent.id, author_association="OWNER"))
+
+    assert called == {"yes": True}
+    assert parent.deleted is False
+
+
 def test_authorized_dismissal_marks_state_removes_inline_and_acks():
     pr, parent, summary, finding = _setup(_tracked(id="t1", line=2))
 
@@ -195,6 +228,16 @@ def test_authorized_dismissal_marks_state_removes_inline_and_acks():
     from src.comment_posting import get_prior_state
     tracked = get_prior_state(pr)
     assert tracked[0].dismissed is True
+
+
+def test_dismissal_that_does_not_change_state_leaves_the_inline_comment():
+    pr, parent, summary, finding = _setup(_tracked(id="t1", line=2, dismissed=True))
+
+    _handle(pr, _reply_event("false positive", parent.id, author_association="COLLABORATOR"))
+
+    assert parent.deleted is False
+    assert "couldn't save" in pr.created_review_comments[0].body
+    assert summary.edited_with is None
 
 
 def test_unauthorized_dismissal_declines_without_mutation():
