@@ -2,6 +2,7 @@ import json
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
+import src.skeptic as skeptic_module
 from src.diff_review import Finding
 from src.pr_memory import ContinuityVerdict, TrackedFinding
 from src.skeptic import VerifiedFinding, answer_question, review_and_remember
@@ -435,3 +436,15 @@ def test_answer_question_returns_none_when_still_unparseable_after_repair():
     result = answer_question(client, finding, "why?", repo, ref="headsha")
 
     assert result is None
+
+
+def test_oversized_file_fails_verification_without_calling_the_agent(monkeypatch):
+    monkeypatch.setattr(skeptic_module, "MAX_SKEPTIC_FILE_CHARS", 4)
+    finding = _finding()
+    client = FakeOpenAIClient({"a.py": []})
+    repo = FakeRepository(contents={"a.py": FakeContentFile(b"too long")}, tree=["a.py"])
+
+    result = _review(client, new_findings=[finding], repo=repo)
+
+    assert result.new_verdicts[0].confirmed is None
+    assert client.responses.inputs == []

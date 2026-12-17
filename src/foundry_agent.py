@@ -7,6 +7,7 @@ logger = logging.getLogger(__name__)
 T = TypeVar("T")
 
 DEFAULT_MAX_WORKERS = 8
+FOUNDRY_CLIENT_TIMEOUT_SECONDS = 600
 HARD_FAILURE_STATUSES = {"failed", "cancelled", "incomplete"}
 
 
@@ -97,10 +98,7 @@ def run_tool_loop(
     response = call_agent(openai_client, user_input)
 
     for round_number in range(1, max_rounds + 1):
-        if response.status in HARD_FAILURE_STATUSES:
-            raise AgentCallError(f"Foundry agent response had status {response.status!r}")
-
-        tool_calls = [item for item in response.output if item.type == "function_call"]
+        tool_calls = _tool_calls_or_raise(response)
         if not tool_calls:
             return response
 

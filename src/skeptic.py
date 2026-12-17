@@ -13,6 +13,8 @@ from src.repo_tools import RepoToolError, get_file_content, list_repo_files
 logger = logging.getLogger(__name__)
 
 VALID_CONFIDENCES = {"high", "medium", "low"}
+MAX_SKEPTIC_FILE_CHARS = 100_000
+MAX_SKEPTIC_LISTING_PATHS = 2_000
 
 
 @dataclass
@@ -147,6 +149,7 @@ def _verify_one_file(
     try:
         full_content = get_file_content(repo, filename, ref)
         repo_files = list_repo_files(repo, ref)
+        _check_prompt_bounds(filename, full_content, repo_files)
         user_input = _build_skeptic_prompt(
             filename, full_content, new_findings, prior_findings, dismissed_findings, repo_files
         )
@@ -205,6 +208,7 @@ def answer_question(
     failure, so the caller can fall back to the finding's own stored reasoning."""
     try:
         full_content = get_file_content(repo, finding.file, ref)
+        _check_prompt_bounds(finding.file, full_content)
         user_input = _build_question_prompt(finding, full_content, question)
 
         def get_response(agent_input: str):
@@ -216,6 +220,17 @@ def answer_question(
     except (RepoToolError, AgentCallError) as exc:
         logger.error("could not answer developer question about finding %s: %s", finding.id, exc)
         return None
+
+
+def _check_prompt_bounds(filename: str, full_content: str, repo_files: list[str] | None = None) -> None:
+    if len(full_content) > MAX_SKEPTIC_FILE_CHARS:
+        raise RepoToolError(
+            f"{filename} is {len(full_content)} characters, over the {MAX_SKEPTIC_FILE_CHARS} character cap"
+        )
+    if repo_files is not None and len(repo_files) > MAX_SKEPTIC_LISTING_PATHS:
+        raise RepoToolError(
+            f"repo listing has {len(repo_files)} paths, over the {MAX_SKEPTIC_LISTING_PATHS} path cap"
+        )
 
 
 def _build_question_prompt(finding: TrackedFinding, full_content: str, question: str) -> str:
