@@ -23,7 +23,7 @@ def describe_user(user):
 
 
 def _format_label(user):
-    if user.profile is None:
+    if user.profile is None or user.profile.nickname is None:
         return "unknown"
     return user.profile.nickname.upper()
 
