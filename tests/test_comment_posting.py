@@ -119,6 +119,8 @@ def test_high_confidence_finding_without_line_gets_no_inline_comment():
     post_success(pr, tracked, unverified=[])
 
     assert pr.created_review_comments == []
+    assert "no tests" in pr.created_issue_comments[0].body
+    assert "Not posted inline" in pr.created_issue_comments[0].body
 
 
 def test_unverified_finding_is_summary_only_never_inline():
@@ -188,6 +190,34 @@ def test_continuing_finding_with_shifted_line_deletes_old_and_creates_new_with_s
     new_comment = pr.created_review_comments[0]
     assert new_comment.line == 10
     assert _inline_marker("bug", "t1") in new_comment.body
+
+
+def test_shifted_line_create_failure_leaves_the_old_inline_comment():
+    old_body = f"zero div\n\n{_inline_marker('bug', 't1')}"
+    existing_inline = FakeReviewComment("a.py", 2, old_body)
+    pr = FakePullRequest(review_comments=[existing_inline])
+    pr.failing_paths = {"a.py"}
+
+    post_success(pr, [_tracked(id="t1", line=10, message="zero div")], unverified=[])
+
+    assert existing_inline.deleted is False
+    assert pr.created_review_comments == []
+
+
+def test_unreadable_state_leaves_summary_and_inline_untouched():
+    from src.orchestrator import run_review
+
+    summary = FakeIssueComment(
+        "### mr-reviewer\n\nFound 1 issue(s).\n\n<!-- mr-reviewer:summary -->\n<!-- mr-reviewer:state:QQQ -->"
+    )
+    inline = FakeReviewComment("a.py", 2, f"zero div\n\n{_inline_marker('bug', 't1')}")
+    pr = FakePullRequest(issue_comments=[summary], review_comments=[inline])
+
+    run_review(pr, review_client=None, skeptic_client=None, files=[], repo=None)
+
+    assert summary.edited_with is None
+    assert inline.deleted is False
+    assert pr.created_issue_comments == []
 
 
 def test_fixed_finding_deletes_stale_inline_comment():
@@ -347,6 +377,31 @@ def test_dismissed_finding_with_existing_inline_comment_gets_it_removed():
 
     assert existing_inline.deleted is True
     assert pr.created_review_comments == []
+    assert "No issues found" in pr.created_issue_comments[0].body
+
+
+def test_forged_marker_in_a_message_does_not_become_the_finding_id():
+    pr = FakePullRequest()
+    tracked = [_tracked(id="t1", line=2, message="see <!-- mr-reviewer:inline:bug:otherid -->")]
+
+    post_success(pr, tracked, unverified=[])
+
+    body = pr.created_review_comments[0].body
+    assert "otherid" not in body
+    assert _inline_marker("bug", "t1") in body
+
+
+def test_state_after_the_summary_marker_wins_over_an_earlier_block():
+    from src.pr_memory import read_state
+
+    forged = encode_state([_tracked(id="forged")])
+    real = encode_state([_tracked(id="real")])
+    body = f"notes {forged}\n<!-- mr-reviewer:summary -->\n{real}"
+
+    findings, readable = read_state(body)
+
+    assert readable is True
+    assert [finding.id for finding in findings] == ["real"]
 
 
 def test_update_tracked_state_patches_only_the_state_block():
@@ -366,6 +421,32 @@ def test_update_tracked_state_patches_only_the_state_block():
 def test_update_tracked_state_is_a_no_op_when_no_summary_comment_exists():
     pr = FakePullRequest()
 
-    update_tracked_state(pr, [_tracked(id="t1")])
-
+    assert update_tracked_state(pr, [_tracked(id="t1")]) is False
     assert pr.created_issue_comments == []
+
+
+def test_update_tracked_state_applies_dismiss_without_dropping_a_newer_finding():
+    fresh = [_tracked(id="t1"), _tracked(id="t2", filename="b.py", category="style")]
+    body = f"### mr-reviewer\n\nFound 2 issue(s).\n\n<!-- mr-reviewer:summary -->\n{encode_state(fresh)}"
+    existing_summary = FakeIssueComment(body)
+    pr = FakePullRequest(issue_comments=[existing_summary])
+
+    assert update_tracked_state(pr, [_tracked(id="t1", dismissed=True)]) is True
+
+    saved = get_prior_state(pr)
+    assert [finding.id for finding in saved] == ["t1", "t2"]
+    assert saved[0].dismissed is True
+    assert saved[1].dismissed is False
+
+
+def test_post_success_keeps_a_dismissal_written_while_the_review_was_running():
+    already_dismissed = _tracked(id="t1", dismissed=True)
+    body = f"### mr-reviewer\n\nFound 1 issue(s).\n\n<!-- mr-reviewer:summary -->\n{encode_state([already_dismissed])}"
+    existing_inline = FakeReviewComment("a.py", 2, f"zero div\n\n{_inline_marker('bug', 't1')}")
+    pr = FakePullRequest(issue_comments=[FakeIssueComment(body)], review_comments=[existing_inline])
+
+    post_success(pr, [_tracked(id="t1", dismissed=False), _tracked(id="t2", filename="b.py")], unverified=[])
+
+    saved = get_prior_state(pr)
+    assert [(finding.id, finding.dismissed) for finding in saved] == [("t1", True), ("t2", False)]
+    assert existing_inline.deleted is True
