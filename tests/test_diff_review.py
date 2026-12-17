@@ -372,6 +372,33 @@ def test_review_files_exceeding_tool_round_cap_becomes_a_file_failure():
     assert result.failed_files[0].filename == "a.py"
 
 
+def test_review_files_final_answer_after_exactly_max_tool_rounds_is_kept():
+    def tool_call(index):
+        return FakeResponse(
+            output=[FakeFunctionCall(f"call-{index}", "list_repo_files", {})],
+            status="completed",
+            id=f"resp-{index}",
+        )
+
+    final_payload = {"findings": [{"category": "bug", "file": "a.py", "line": 1, "severity": "high", "message": "ok"}]}
+    client = FakeOpenAIClient(
+        {"a.py": [tool_call(0)]},
+        follow_ups=[tool_call(i) for i in range(1, MAX_TOOL_ROUNDS)] + [_findings_response(final_payload)],
+    )
+
+    class EmptyTreeRepository:
+        def get_contents(self, path, ref):
+            raise AssertionError("not expected in this test")
+
+        def get_git_tree(self, sha, recursive=False):
+            return type("Tree", (), {"tree": []})()
+
+    result = _review(client, [_file("a.py")], repo=EmptyTreeRepository())
+
+    assert result.failed_files == []
+    assert result.findings == [Finding(category="bug", file="a.py", line=1, severity="high", message="ok")]
+
+
 def test_review_files_hard_failure_status_becomes_a_file_failure():
     client = FakeOpenAIClient({"a.py": [FakeResponse(status="failed")]})
 
