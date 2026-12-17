@@ -5,6 +5,7 @@ from src.pr_memory import (
     decode_state,
     encode_state,
     merge_findings,
+    read_state,
 )
 from src.skeptic import VerifiedFinding
 
@@ -43,13 +44,16 @@ def test_encode_decode_round_trip_with_arrow_in_message():
 
 
 def test_decode_returns_empty_list_when_no_state_block_present():
-    assert decode_state("### mr-reviewer\n\nNo issues found.\n\n<!-- mr-reviewer:summary -->") == []
+    body = "### mr-reviewer\n\nNo issues found.\n\n<!-- mr-reviewer:summary -->"
+    assert decode_state(body) == []
+    assert read_state(body) == ([], True)
 
 
 def test_decode_returns_empty_list_for_corrupted_base64():
     # "QQQ" passes the state block's regex (valid base64 alphabet) but has invalid padding,
     # so this exercises the base64-decode failure itself, not just a regex non-match.
     assert decode_state("<!-- mr-reviewer:state:QQQ -->") == []
+    assert read_state("<!-- mr-reviewer:state:QQQ -->") == ([], False)
 
 
 def test_decode_returns_empty_list_for_invalid_json():
@@ -57,6 +61,7 @@ def test_decode_returns_empty_list_for_invalid_json():
 
     bad_b64 = base64.b64encode(b"not json at all").decode("ascii")
     assert decode_state(f"<!-- mr-reviewer:state:{bad_b64} -->") == []
+    assert read_state(f"<!-- mr-reviewer:state:{bad_b64} -->")[1] is False
 
 
 def test_decode_returns_empty_list_for_unexpected_shape():
@@ -65,6 +70,7 @@ def test_decode_returns_empty_list_for_unexpected_shape():
 
     bad_b64 = base64.b64encode(json.dumps({"findings": [{"id": "t1"}]}).encode()).decode("ascii")
     assert decode_state(f"<!-- mr-reviewer:state:{bad_b64} -->") == []
+    assert read_state(f"<!-- mr-reviewer:state:{bad_b64} -->")[1] is False
 
 
 def test_merge_drops_a_resolved_continuity_finding():

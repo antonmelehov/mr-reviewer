@@ -29,7 +29,7 @@ class FakeProjectClient:
     def __init__(self, endpoint, credential, allow_preview):
         pass
 
-    def get_openai_client(self, agent_name):
+    def get_openai_client(self, agent_name, **kwargs):
         return f"openai-client-for-{agent_name}"
 
 
