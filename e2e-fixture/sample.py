@@ -23,9 +23,10 @@ def describe_user(user):
 
 
 def _format_label(user):
-    if user.profile is None or user.profile.nickname is None:
+    nickname = getattr(getattr(user, "profile", None), "nickname", None)
+    if nickname is None:
         return "unknown"
-    return user.profile.nickname.upper()
+    return nickname.upper()
 
 
 def notify(account, message):
