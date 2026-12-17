@@ -42,6 +42,7 @@ def notify(account, message):
 
 
 def _send(recipient, subject, body):
+    # internal helper, not part of the public API
     print(f"to={recipient} subject={subject}\n{body}")
     return True
 
